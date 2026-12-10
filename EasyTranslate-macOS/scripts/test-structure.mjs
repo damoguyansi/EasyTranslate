@@ -73,20 +73,19 @@ test('前端使用的旧通道都有适配或明确的未接入实现', () => {
 
 test('Tauri 配置：窗口、最低系统、私有 API 与 CSP', () => {
   const conf = JSON.parse(read('src-tauri/tauri.conf.json'));
-  const labels = conf.app.windows.map((w) => w.label);
-  // 工作台改为按需创建，静态配置里只保留预热弹窗
-  assert.deepEqual(labels.sort(), ['popup']);
-  assert.ok(read('src-tauri/src/windows.rs').includes('ensure_workspace'));
+  // 窗口全部按需创建（popup 在托盘就绪后预热），静态配置里不应再有窗口
+  assert.equal(conf.app.windows.length, 0);
+  const windowsSource = read('src-tauri/src/windows.rs');
+  assert.ok(windowsSource.includes('pub fn ensure_popup'));
+  assert.ok(windowsSource.includes('fn ensure_workspace'));
+  assert.ok(windowsSource.includes('.accept_first_mouse(true)'));
+  assert.ok(windowsSource.includes('Effect::Popover'));
   assert.equal(conf.app.macOSPrivateApi, true);
   assert.equal(conf.app.withGlobalTauri, false);
   assert.equal(conf.bundle.macOS.minimumSystemVersion, '14.0');
   assert.equal(conf.bundle.macOS.hardenedRuntime, true);
   assert.ok(conf.app.security.csp.includes("default-src 'self'"));
   assert.ok(conf.app.security.csp.includes('ipc:'));
-  const popup = conf.app.windows.find((w) => w.label === 'popup');
-  assert.equal(popup.visible, false);
-  assert.equal(popup.acceptFirstMouse, true);
-  assert.equal(popup.windowEffects.effects[0], 'popover');
 });
 
 test('capabilities 只开放最小窗口权限', () => {
