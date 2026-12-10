@@ -24,5 +24,8 @@ objc2-core-text = "0.3"
 core-foundation = "0.10"
 core-graphics = "0.25"
 core-text = "22"
+
+# ScreenCaptureKit 的 Swift 兼容库在部分 Intel 环境缺少切片；仅在 Apple Silicon 上启用
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 screencapturekit = { version = "12", features = ["macos_14_0"] }
 apple-cf = "0.12"

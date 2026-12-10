@@ -83,7 +83,8 @@ impl Frame {
     }
 }
 
-/// ScreenCaptureKit 单帧抓取（macOS 14+）。
+/// ScreenCaptureKit 单帧抓取（macOS 14+，仅 Apple Silicon 构建）。
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn capture_sck(display: DisplayInfo) -> Result<Frame, String> {
     use screencapturekit::screenshot_manager::SCScreenshotManager;
     use screencapturekit::shareable_content::SCShareableContent;
@@ -157,8 +158,12 @@ fn capture_sck(display: DisplayInfo) -> Result<Frame, String> {
 pub fn capture_display(display: DisplayInfo) -> Result<Frame, String> {
     // 实测：SCShareableContent 每次枚举会带来额外延迟（debug 下 CG ~100ms / SCK ~180ms），
     // 因此默认使用 CoreGraphics；需要「排除自身窗口」等能力时可用 ET_USE_SCK=1 启用 SCK。
-    if std::env::var_os("ET_USE_SCK").is_some() || std::env::var_os("ET_SCK_ONLY").is_some() {
-        return capture_sck(display);
+    // SCK 依赖 Swift 兼容库，仅 Apple Silicon 构建包含；Intel 切片走 CG。
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        if std::env::var_os("ET_USE_SCK").is_some() || std::env::var_os("ET_SCK_ONLY").is_some() {
+            return capture_sck(display);
+        }
     }
     capture_cg(display)
 }
