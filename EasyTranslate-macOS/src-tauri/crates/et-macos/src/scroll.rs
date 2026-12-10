@@ -152,12 +152,14 @@ pub fn find_shift_near(acc: &Rgba, next: &Rgba, expected: usize) -> Option<usize
         let score = sum / (count as f64 * 3.0);
         match best {
             None => best = Some((shift, score)),
-            Some((_, best_score)) if score < best_score => {
-                second = best_score;
-                best = Some((shift, score));
-            }
-            Some(_) => {
-                if score < second {
+            Some((best_shift, best_score)) => {
+                let better = score < best_score - 0.5
+                    || ((score - best_score).abs() <= 0.5
+                        && shift.abs_diff(expected) < best_shift.abs_diff(expected));
+                if better {
+                    second = best_score.max(second);
+                    best = Some((shift, score));
+                } else if score < second {
                     second = score;
                 }
             }

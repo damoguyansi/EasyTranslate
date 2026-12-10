@@ -722,10 +722,11 @@ pub async fn capture_scroll(
                     .map(|monitor| monitor.take_delta())
                     .unwrap_or(0);
                 let expected = (delta.unsigned_abs() as f64 * scale).round() as usize;
+                // 只接受与真实滚动增量匹配的位移；没有增量时不追加，避免重复内容误拼
                 let shift = if expected > 8 {
                     et_macos::scroll::find_shift_near(&accumulated, &tile, expected)
                 } else {
-                    et_macos::scroll::find_shift(&accumulated, &tile)
+                    None
                 };
                 if let Some(shift) = shift {
                     tracing::info!(shift, expected, "scroll shift");

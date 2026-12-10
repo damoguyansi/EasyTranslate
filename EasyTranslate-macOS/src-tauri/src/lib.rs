@@ -22,7 +22,7 @@ pub use store::Store;
 use serde_json::json;
 use std::sync::OnceLock;
 use std::time::Instant;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 static STARTED_AT: OnceLock<Instant> = OnceLock::new();
 
@@ -181,6 +181,63 @@ pub fn run() {
                         payload["query"] = json!(query);
                     }
                     let _ = windows::open_workspace(&handle, payload);
+                });
+            }
+
+            // 开发自检：ET_SCROLL_TEST=1 打开工作台、合成滚动并验证事件校准拼接
+            if std::env::var_os("ET_SCROLL_TEST").is_some() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let lines: Vec<String> = (0..140)
+                        .map(|index| format!("\"key_{index}\": {{\"value\": \"第 {index} 行内容用于滚动测试\"}}"))
+                        .collect();
+                    let text = format!("{{\n{}\n}}", lines.join(",\n"));
+                    let state = handle.state::<AppState>();
+                    let _ = commands::draft_set(state.clone(), "workspace-json".into(), String::new());
+                    let _ = windows::open_workspace(&handle, json!({ "tool": "json", "text": text }));
+                    std::thread::sleep(std::time::Duration::from_millis(2000));
+                    let Some(workspace) = handle.get_webview_window("workspace") else {
+                        eprintln!("[scroll-test] 工作台未创建");
+                        return;
+                    };
+                    let scale = workspace.scale_factor().unwrap_or(1.0);
+                    let Ok(position) = workspace.outer_position() else { return };
+                    let Ok(size) = workspace.outer_size() else { return };
+                    let logical_w = size.width as f64 / scale;
+                    let logical_h = size.height as f64 / scale;
+                    let rect = capture::RectDto {
+                        x: position.x as f64 / scale + 40.0,
+                        y: position.y as f64 / scale + 110.0,
+                        w: (logical_w * 0.42).clamp(260.0, 620.0),
+                        h: (logical_h * 0.55).clamp(240.0, 520.0),
+                    };
+                    eprintln!("[scroll-test] rect={rect:?}");
+                    et_macos::scroll::warp_cursor(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                    tauri::async_runtime::block_on(capture::start(&handle, "annotate")).ok();
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if let Some(window) = handle.get_webview_window("capture") {
+                        let _ = window.hide();
+                    }
+                    let scroll_handle = workspace.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        for _ in 0..10 {
+                            et_macos::scroll::post_scroll_pixels(300);
+                            let _ = scroll_handle.emit("test:scroll", json!({ "step": 300 }));
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                    });
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    let state = handle.state::<AppState>();
+                    match tauri::async_runtime::block_on(capture::capture_scroll(
+                        handle.clone(),
+                        state,
+                        rect,
+                        1.0,
+                    )) {
+                        Ok(value) => eprintln!("[scroll-test] ok {value}"),
+                        Err(error) => eprintln!("[scroll-test] failed {error}"),
+                    }
                 });
             }
 
