@@ -3,19 +3,22 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBitmapImageRep, NSFloatingWindowLevel, NSImage, NSImageScaling,
-    NSImageView, NSScreen, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSBitmapImageRep, NSFloatingWindowLevel, NSImage,
+    NSImageScaling, NSImageView, NSMenu, NSMenuItem, NSSavePanel, NSScreen, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
-use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 use objc2_image_io::CGImageSource;
 
 struct PinIvars {
     base_width: f64,
     base_height: f64,
     zoom: Cell<f64>,
+    png: Vec<u8>,
 }
 
 define_class!(
@@ -36,6 +39,81 @@ define_class!(
             if let Some(window) = self.window() {
                 window.performWindowDragWithEvent(event);
             }
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let menu = NSMenu::new(mtm);
+            let target: &AnyObject = unsafe { &*(self as *const Self as *const AnyObject) };
+            let add = |title: &str, action: Sel, key: &str| {
+                let item = unsafe {
+                    menu.addItemWithTitle_action_keyEquivalent(
+                        &NSString::from_str(title),
+                        Some(action),
+                        &NSString::from_str(key),
+                    )
+                };
+                unsafe { item.setTarget(Some(target)) };
+            };
+            add("复制", sel!(copyPin:), "c");
+            add("保存…", sel!(savePin:), "s");
+            add("原始大小", sel!(resetSize:), "");
+            let separator = NSMenuItem::separatorItem(mtm);
+            menu.addItem(&separator);
+            add("关闭", sel!(closePin:), "");
+            add("关闭全部", sel!(closeAllPins:), "");
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            menu.popUpMenuPositioningItem_atLocation_inView(None, point, Some(self));
+        }
+
+        #[unsafe(method(copyPin:))]
+        fn copy_pin(&self, _sender: &AnyObject) {
+            crate::pasteboard::write_png(&self.ivars().png);
+        }
+
+        #[unsafe(method(savePin:))]
+        fn save_pin(&self, _sender: &AnyObject) {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let panel = NSSavePanel::savePanel(mtm);
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_secs())
+                .unwrap_or(0);
+            panel.setNameFieldStringValue(&NSString::from_str(&format!("钉图-{stamp}.png")));
+            let app = NSApplication::sharedApplication(mtm);
+            if app.runModalForWindow(&panel) == 1 {
+                if let Some(url) = panel.URL() {
+                    if let Some(path) = url.path() {
+                        let _ = std::fs::write(path.to_string(), &self.ivars().png);
+                    }
+                }
+            }
+        }
+
+        #[unsafe(method(resetSize:))]
+        fn reset_size(&self, _sender: &AnyObject) {
+            let ivars = self.ivars();
+            let (width, height) = (ivars.base_width, ivars.base_height);
+            let Some(window) = self.window() else { return };
+            let frame = window.frame();
+            let top = frame.origin.y + frame.size.height;
+            window.setFrame_display(
+                NSRect::new(NSPoint::new(frame.origin.x, top - height), NSSize::new(width, height)),
+                true,
+            );
+        }
+
+        #[unsafe(method(closePin:))]
+        fn close_pin(&self, _sender: &AnyObject) {
+            if let Some(window) = self.window() {
+                window.orderOut(None);
+            }
+        }
+
+        #[unsafe(method(closeAllPins:))]
+        fn close_all_pins(&self, _sender: &AnyObject) {
+            close_all();
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -110,6 +188,7 @@ pub fn show(png: &[u8], x: f64, y: f64) -> Result<usize, String> {
             base_width: size.width,
             base_height: size.height,
             zoom: Cell::new(1.0),
+            png: png.to_vec(),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)] }
     };
