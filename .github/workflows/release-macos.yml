@@ -83,16 +83,8 @@ jobs:
         env:
           CI: 'true'
 
-      - name: Verify code signature and architecture
-        run: |
-          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/EasyTranslate.app"
-          codesign --verify --deep --strict "$APP"
-          codesign -dvv "$APP" 2>&1 | grep -E "Identifier=|Authority=|Signature=|TeamIdentifier="
-          if codesign -dvv "$APP" 2>&1 | grep -q "Signature=adhoc"; then
-            echo "::error::应用仍是 ad-hoc 签名，升级后将需要重新授权"; exit 1
-          fi
-          lipo -info "$APP/Contents/MacOS/EasyTranslate"
-          ls -lh src-tauri/target/universal-apple-darwin/release/bundle/dmg/
+      - name: Verify release artifact
+        run: ./scripts/verify-release.sh
 
       - name: Rename artifact
         env:
