@@ -184,6 +184,56 @@ pub fn run() {
                 });
             }
 
+            // 开发自检：ET_NATIVE_OVERLAY=1 打开原生 AppKit 覆盖层（选区 + 复制）
+            if std::env::var_os("ET_NATIVE_OVERLAY").is_some() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    let Some(display) = et_macos::screen::active_displays().into_iter().next() else {
+                        return;
+                    };
+                    let Ok(frame) = et_macos::screen::capture_display(display) else { return };
+                    let Ok(png) = et_macos::screen::encode_png(&frame.rgba, frame.width, frame.height) else { return };
+                    let size = (display.width, display.height);
+                    let scale = display.scale;
+                    let frame = std::sync::Arc::new(frame);
+                    let preset = Some((200.0, (size.1 - 600.0).max(0.0), 600.0, 400.0));
+                    let copy_frame = frame.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let on_copy = Box::new(move |x: f64, y: f64, w: f64, h: f64| {
+                            let selection = et_macos::annotate::Selection { x, y, w, h };
+                            if let Ok(composed) =
+                                et_macos::annotate::compose(&copy_frame, selection, scale, &[])
+                            {
+                                if let Ok(png) = et_macos::screen::encode_png(
+                                    &composed.rgba,
+                                    composed.width,
+                                    composed.height,
+                                ) {
+                                    et_macos::pasteboard::write_png(&png);
+                                    eprintln!("[native-overlay] copied {}x{} selection", w, h);
+                                }
+                            }
+                            et_macos::overlay::close_all();
+                        });
+                        let on_cancel = Box::new(|| {
+                            et_macos::overlay::close_all();
+                        });
+                        let config = et_macos::overlay::OverlayConfig {
+                            png: &png,
+                            screen_x: 0.0,
+                            screen_y: 0.0,
+                            width: size.0,
+                            height: size.1,
+                            preset,
+                        };
+                        if let Err(error) = et_macos::overlay::show(config, on_copy, on_cancel) {
+                            eprintln!("[native-overlay] failed: {error}");
+                        }
+                    });
+                });
+            }
+
             // 开发自检：ET_PIN_TEST=1 截图后直接钉图（原生窗口）
             if std::env::var_os("ET_PIN_TEST").is_some() {
                 let handle = app.handle().clone();

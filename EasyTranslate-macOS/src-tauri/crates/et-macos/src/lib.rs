@@ -7,6 +7,7 @@
 
 pub mod annotate;
 pub mod ocr;
+pub mod overlay;
 pub mod pasteboard;
 pub mod permissions;
 pub mod pin;
