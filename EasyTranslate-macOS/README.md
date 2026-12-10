@@ -19,7 +19,7 @@
 - 验证码：钥匙串 + AES-256-GCM 保险箱、每秒批量 tick（secret 不下发前端）、Electron v10 自动迁移
 - `et-core`：语言检测、编解码、JSON、密码、TOTP、词典、翻译、截图几何（35 项单元测试）
 - 截图：全屏覆盖层、窗口悬停、放大镜取色、7 种标注、复制/保存/钉图、二维码识别（Rust 合成原分辨率 PNG）
-- JSON：JSONC/JSON5/JSONL、JSONPath/JMESPath 查询、Schema 校验与推断、结构 Diff、YAML/TOML/CSV/XML 互转、宽松修复、表格投影/Flatten；弹窗与工作台（查询/校验/对比/转换/表格面板）均已走 Rust
+- JSON：JSONC/JSON5/JSONL、JSONPath / JMESPath / jq 查询、Schema 校验与推断、结构 Diff、YAML/TOML/CSV/XML 互转、宽松修复、表格投影/Flatten；弹窗与工作台（查询/校验/对比/转换/表格面板）均已走 Rust
 - 自检：`--selftest` 无界面验证 JSON/编码/TOTP/截图合成与真实翻译、词典请求
 
 ## 命令
@@ -70,7 +70,7 @@ docs/                架构说明
 | 1.5 | 弹窗拖动 + 标签块 | ✅ |
 | 2 | JSON 基础、编码/哈希/时间、密码、Auth 与保险箱迁移 | ✅ |
 | 3 | 截图、标注合成、QR、钉图 | ✅（CG 抓屏 + WebView 钉图；SCK/原生钉图列为增强） |
-| 4 | JSON 扩展（JSONC/JSON5/JSONL、查询、Schema、Diff、表格、YAML/TOML/CSV/XML 互转、修复） | ✅（jq 语法待接入） |
+| 4 | JSON 扩展（JSONC/JSON5/JSONL、查询、Schema、Diff、表格、YAML/TOML/CSV/XML 互转、修复） | ✅ |
 | 5 | 性能加固（启动/唤起/RSS 基准） | ✅（冷启动中位数 158 ms，接近 150 ms 目标） |
 | 6 | universal 签名构建、CI、beta | 进行中（本地已产出签名 universal dmg；CI 工作流已加） |
 | 7 | 替换旧目录、发布 v4.0.0 | ✅ 目录已切换；发布待打 tag |

@@ -78,8 +78,9 @@ export function createJsonTools({ getText, replaceText }) {
         <select class="field compact" id="qLang" style="flex:none;width:130px">
           <option value="jsonpath">JSONPath</option>
           <option value="jmespath">JMESPath</option>
+          <option value="jq">jq</option>
         </select>
-        <input class="field mono" id="qExpr" placeholder="$.items[?(@.price < 10)] 或 items[*].id" />
+        <input class="field mono" id="qExpr" placeholder="$.items[?(@.price < 10)] / items[*].id / .items[] | select(.price < 10)" />
         <button class="btn primary sm" id="qRun">运行</button>
         <button class="btn sm" id="qCopy">复制结果</button>
         <button class="btn sm" id="qReplace">用结果替换</button>

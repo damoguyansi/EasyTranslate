@@ -10,6 +10,7 @@ use serde_json::Value;
 pub enum QueryLang {
     Jsonpath,
     Jmespath,
+    Jq,
 }
 
 impl QueryLang {
@@ -17,6 +18,7 @@ impl QueryLang {
         match name.trim().to_ascii_lowercase().as_str() {
             "jsonpath" | "json-path" => Ok(Self::Jsonpath),
             "jmespath" | "jmes" => Ok(Self::Jmespath),
+            "jq" => Ok(Self::Jq),
             other => Err(CoreError::invalid(format!("不支持的查询语言：{other}"))),
         }
     }
@@ -51,6 +53,7 @@ pub fn run(value: &Value, lang: QueryLang, expression: &str) -> CoreResult<Query
                 .map_err(|e| CoreError::invalid(format!("JSONPath 语法错误：{e}")))?;
             Ok(outcome_from_items(matches.into_iter().cloned().collect()))
         }
+        QueryLang::Jq => run_jq(value, expression),
         QueryLang::Jmespath => {
             let compiled = jmespath::compile(expression)
                 .map_err(|e| CoreError::invalid(format!("JMESPath 语法错误：{e}")))?;
@@ -65,6 +68,54 @@ pub fn run(value: &Value, lang: QueryLang, expression: &str) -> CoreResult<Query
             Ok(outcome_from_items(items))
         }
     }
+}
+
+/// 用 jq（jaq 实现）执行：支持 `.[]`、`map`、`select`、管道等常用语法。
+fn run_jq(value: &Value, expression: &str) -> CoreResult<QueryOutcome> {
+    use jaq_core::load::{Arena, File, Loader};
+    use jaq_core::{data, unwrap_valr, Compiler, Ctx, Vars};
+    use jaq_json::Val;
+
+    let arena = Arena::default();
+    let defs = jaq_core::defs()
+        .chain(jaq_std::defs())
+        .chain(jaq_json::defs());
+    let loader = Loader::new(defs);
+    let modules = loader
+        .load(
+            &arena,
+            File {
+                code: expression,
+                path: (),
+            },
+        )
+        .map_err(|errors| CoreError::invalid(format!("jq 语法错误：{errors:?}")))?;
+    let funs = jaq_core::funs()
+        .chain(jaq_std::funs())
+        .chain(jaq_json::funs());
+    let filter = Compiler::default()
+        .with_funs(funs)
+        .compile(modules)
+        .map_err(|errors| CoreError::invalid(format!("jq 编译失败：{errors:?}")))?;
+    let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new([]));
+    let input: Val = serde_json::from_value(value.clone())
+        .map_err(|e| CoreError::invalid(format!("jq 输入转换失败：{e}")))?;
+
+    let mut items = Vec::new();
+    for result in filter.id.run((ctx, input)).map(unwrap_valr) {
+        match result {
+            Ok(item) => items.push(val_to_json(&item)?),
+            Err(error) => return Err(CoreError::invalid(format!("jq 执行失败：{error}"))),
+        }
+    }
+    Ok(outcome_from_items(items))
+}
+
+fn val_to_json(value: &jaq_json::Val) -> CoreResult<Value> {
+    let mut buffer = Vec::new();
+    jaq_json::write::write(&mut buffer, &jaq_json::write::Pp::default(), 0, value)
+        .map_err(|e| CoreError::msg(format!("jq 结果序列化失败：{e}")))?;
+    serde_json::from_slice(&buffer).map_err(|e| CoreError::msg(format!("jq 结果解析失败：{e}")))
 }
 
 #[cfg(test)]
@@ -122,9 +173,30 @@ mod tests {
     }
 
     #[test]
+    fn jq_selects_and_transforms() {
+        let value = sample();
+        let titles = run(&value, QueryLang::Jq, ".store.book[].title").unwrap();
+        assert_eq!(titles.value, json!(["A", "B", "C"]));
+
+        let cheap = run(
+            &value,
+            QueryLang::Jq,
+            ".store.book | map(select(.price < 10)) | .[].title",
+        )
+        .unwrap();
+        assert_eq!(cheap.value, json!("A"));
+
+        let count = run(&value, QueryLang::Jq, ".store.book | length").unwrap();
+        assert_eq!(count.value, json!(3));
+
+        assert!(run(&value, QueryLang::Jq, ".store.book[").is_err());
+        assert!(run(&value, QueryLang::Jq, "").is_err());
+    }
+
+    #[test]
     fn language_parsing() {
         assert_eq!(QueryLang::parse("jsonpath").unwrap(), QueryLang::Jsonpath);
         assert_eq!(QueryLang::parse("JMESPath").unwrap(), QueryLang::Jmespath);
-        assert!(QueryLang::parse("jq").is_err());
+        assert_eq!(QueryLang::parse("jq").unwrap(), QueryLang::Jq);
     }
 }

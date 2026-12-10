@@ -193,6 +193,17 @@ pub fn run_blocking() -> ! {
         "JSONPath 查询",
     );
     ok &= check(
+        "json-jq",
+        et_core::json::run_query(
+            &serde_json::json!({ "items": [{ "id": 1 }, { "id": 2 }] }),
+            et_core::json::QueryLang::Jq,
+            ".items[].id",
+        )
+        .map(|outcome| outcome.count == 2)
+        .unwrap_or(false),
+        "jq 查询",
+    );
+    ok &= check(
         "json-schema",
         {
             let document = serde_json::json!({ "a": 1, "list": [1, 2] });
