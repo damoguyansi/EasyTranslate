@@ -49,11 +49,19 @@ struct Session {
     preview: Vec<u8>,
 }
 
+#[derive(Clone)]
+struct PinEntry {
+    data_url: String,
+    width: f64,
+    height: f64,
+    zoom: f64,
+}
+
 pub struct CaptureManager {
     session: Mutex<Option<Session>>,
     busy: AtomicBool,
     next: AtomicU64,
-    pins: Mutex<HashMap<String, String>>,
+    pins: Mutex<HashMap<String, PinEntry>>,
 }
 
 impl Default for CaptureManager {
@@ -495,7 +503,15 @@ fn create_pin_window(
             .map_err(|_| "钉图状态不可用".to_string())?;
         let index = pins.len() + 1;
         let label = format!("pin-{index}");
-        pins.insert(label.clone(), data_url.to_string());
+        pins.insert(
+            label.clone(),
+            PinEntry {
+                data_url: data_url.to_string(),
+                width: rect.w.max(24.0),
+                height: rect.h.max(24.0),
+                zoom: 1.0,
+            },
+        );
         (label, index)
     };
     let _ = index;
@@ -526,7 +542,7 @@ pub fn pin_ready(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Cm
         .lock()
         .map_err(|_| "钉图状态不可用".to_string())?
         .get(&label)
-        .cloned();
+        .map(|entry| entry.data_url.clone());
     if let Some(data_url) = data_url {
         let _ = window.emit("pin:image", json!({ "src": data_url }));
     }
@@ -545,6 +561,111 @@ pub fn pin_move(window: tauri::WebviewWindow, dx: f64, dy: f64) -> CmdResult<()>
             position.y + (dy * scale).round() as i32,
         ))
         .map_err(|e| e.to_string())
+}
+
+fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    let payload = url.strip_prefix("data:image/png;base64,")?;
+    B64.decode(payload).ok()
+}
+
+/// 缩放钉图：`factor` 为相对当前倍率的增量（>1 放大，<1 缩小），倍率限制 0.2–4。
+#[tauri::command]
+pub fn pin_resize(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    factor: f64,
+) -> CmdResult<f64> {
+    let label = window.label().to_string();
+    let mut pins = state
+        .capture
+        .pins
+        .lock()
+        .map_err(|_| "钉图状态不可用".to_string())?;
+    let Some(entry) = pins.get_mut(&label) else {
+        return Err("钉图不存在".to_string());
+    };
+    let zoom = (entry.zoom * factor).clamp(0.2, 4.0);
+    entry.zoom = zoom;
+    let (width, height) = (entry.width * zoom, entry.height * zoom);
+    drop(pins);
+    window
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|e| e.to_string())?;
+    Ok(zoom)
+}
+
+/// 恢复钉图原始大小。
+#[tauri::command]
+pub fn pin_reset_size(window: tauri::WebviewWindow, state: State<'_, AppState>) -> CmdResult<()> {
+    let label = window.label().to_string();
+    let mut pins = state
+        .capture
+        .pins
+        .lock()
+        .map_err(|_| "钉图状态不可用".to_string())?;
+    let Some(entry) = pins.get_mut(&label) else {
+        return Err("钉图不存在".to_string());
+    };
+    entry.zoom = 1.0;
+    let (width, height) = (entry.width, entry.height);
+    drop(pins);
+    window
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|e| e.to_string())
+}
+
+/// 复制钉图到剪贴板。
+#[tauri::command]
+pub fn pin_copy(window: tauri::WebviewWindow, state: State<'_, AppState>) -> CmdResult<()> {
+    let label = window.label().to_string();
+    let data_url = state
+        .capture
+        .pins
+        .lock()
+        .map_err(|_| "钉图状态不可用".to_string())?
+        .get(&label)
+        .map(|entry| entry.data_url.clone())
+        .ok_or_else(|| "钉图不存在".to_string())?;
+    let png = decode_data_url(&data_url).ok_or_else(|| "钉图数据损坏".to_string())?;
+    if et_macos::pasteboard::write_png(&png) {
+        Ok(())
+    } else {
+        Err("写入剪贴板失败".to_string())
+    }
+}
+
+/// 保存钉图。
+#[tauri::command]
+pub fn pin_save(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let label = window.label().to_string();
+    let data_url = state
+        .capture
+        .pins
+        .lock()
+        .map_err(|_| "钉图状态不可用".to_string())?
+        .get(&label)
+        .map(|entry| entry.data_url.clone())
+        .ok_or_else(|| "钉图不存在".to_string())?;
+    let png = decode_data_url(&data_url).ok_or_else(|| "钉图数据损坏".to_string())?;
+    let path = app
+        .dialog()
+        .file()
+        .set_file_name(timestamp_name("钉图"))
+        .add_filter("PNG 图片", &["png"])
+        .blocking_save_file()
+        .and_then(|file| file.into_path().ok());
+    match path {
+        Some(path) => {
+            std::fs::write(&path, png).map_err(|e| format!("保存失败：{e}"))?;
+            Ok(Some(path.display().to_string()))
+        }
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]

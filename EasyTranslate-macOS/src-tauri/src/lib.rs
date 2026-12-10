@@ -284,6 +284,10 @@ pub fn run() {
             capture::pin_ready,
             capture::pin_move,
             capture::pin_close,
+            capture::pin_resize,
+            capture::pin_reset_size,
+            capture::pin_copy,
+            capture::pin_save,
         ])
         .build(tauri::generate_context!())
         .expect("EasyTranslate 初始化失败")
