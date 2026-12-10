@@ -184,6 +184,36 @@ pub fn run() {
                 });
             }
 
+            // 开发自检：ET_PIN_TEST=1 截图后直接钉图（原生窗口）
+            if std::env::var_os("ET_PIN_TEST").is_some() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    tauri::async_runtime::block_on(capture::start(&handle, "annotate")).ok();
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    let state = handle.state::<AppState>();
+                    let request = capture::FinishRequest {
+                        action: "pin".to_string(),
+                        rect: capture::RectDto {
+                            x: 380.0,
+                            y: 200.0,
+                            w: 520.0,
+                            h: 360.0,
+                        },
+                        shapes: Vec::new(),
+                        scale_factor: 1.0,
+                        shadow: true,
+                    };
+                    match tauri::async_runtime::block_on(capture::capture_finish(
+                        handle.clone(),
+                        state,
+                        request,
+                    )) {
+                        Ok(value) => eprintln!("[pin-test] ok {value}"),
+                        Err(error) => eprintln!("[pin-test] failed {error}"),
+                    }
+                });
+            }
+
             // 开发自检：ET_CAPTURE=1 启动后直接进入截图
             if std::env::var_os("ET_CAPTURE").is_some() {
                 eprintln!("[dev] ET_CAPTURE 已触发");

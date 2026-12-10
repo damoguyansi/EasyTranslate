@@ -9,6 +9,7 @@ pub mod annotate;
 pub mod ocr;
 pub mod pasteboard;
 pub mod permissions;
+pub mod pin;
 pub mod qr;
 pub mod screen;
 pub mod scroll;

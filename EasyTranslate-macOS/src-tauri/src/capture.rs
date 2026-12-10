@@ -532,7 +532,60 @@ pub async fn capture_finish(
     }
 }
 
+fn create_pin_window_native(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    display: &DisplayInfo,
+    rect: &RectDto,
+    data_url: &str,
+) -> CmdResult<()> {
+    {
+        let mut pins = state
+            .capture
+            .pins
+            .lock()
+            .map_err(|_| "钉图状态不可用".to_string())?;
+        let label = format!("pin-{}", pins.len() + 1);
+        pins.insert(
+            label,
+            PinEntry {
+                data_url: data_url.to_string(),
+                width: rect.w.max(24.0),
+                height: rect.h.max(24.0),
+                zoom: 1.0,
+            },
+        );
+    }
+    let png = decode_data_url(data_url).ok_or_else(|| "钉图数据损坏".to_string())?;
+    if std::env::var_os("ET_PIN_TEST").is_some() {
+        let _ = std::fs::write("/tmp/et-pin-min.png", &png);
+    }
+    let x = display.x + rect.x;
+    let y = display.y + rect.y;
+    app.run_on_main_thread(move || {
+        if let Err(error) = et_macos::pin::show(&png, x, y) {
+            tracing::warn!(%error, "原生钉图创建失败");
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn create_pin_window(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    display: &DisplayInfo,
+    rect: &RectDto,
+    data_url: &str,
+) -> CmdResult<()> {
+    // 原生钉图默认启用；ET_WEBVIEW_PIN=1 可回退到 WebView 版（含右键菜单/复制/保存）
+    if std::env::var_os("ET_WEBVIEW_PIN").is_some() {
+        return create_pin_window_webview(app, state, display, rect, data_url);
+    }
+    create_pin_window_native(app, state, display, rect, data_url)
+}
+
+fn create_pin_window_webview(
     app: &AppHandle,
     state: &State<'_, AppState>,
     display: &DisplayInfo,
@@ -877,6 +930,9 @@ pub fn close_all_pins(app: &AppHandle, state: &AppState) {
             let _ = window.close();
         }
     }
+    let _ = app.run_on_main_thread(|| {
+        et_macos::pin::close_all();
+    });
 }
 
 #[tauri::command]
