@@ -3,13 +3,15 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSBackingStoreType, NSBezierPath, NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent,
-    NSImage, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSScreen,
+    NSStringDrawing, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use objc2_image_io::CGImageSource;
 
 /// 覆盖层标注（视图坐标，左下原点）。
@@ -19,6 +21,7 @@ pub enum NativeShape {
     Ellipse { x: f64, y: f64, w: f64, h: f64 },
     Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
     Pen { pts: Vec<(f64, f64)> },
+    Mosaic { pts: Vec<(f64, f64)>, size: f64 },
 }
 
 type CopyHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
@@ -37,6 +40,7 @@ enum Tool {
     Ellipse,
     Arrow,
     Pen,
+    Mosaic,
 }
 
 struct OverlayIvars {
@@ -91,6 +95,15 @@ fn stroke_shape(shape: &NativeShape) {
             path.setLineWidth(3.0);
             path.stroke();
         }
+        NativeShape::Mosaic { pts, size } => {
+            NSColor::colorWithWhite_alpha(0.0, 0.35).setFill();
+            for (x, y) in pts {
+                NSBezierPath::fillRect(NSRect::new(
+                    NSPoint::new(x - size / 2.0, y - size / 2.0),
+                    NSSize::new(*size, *size),
+                ));
+            }
+        }
     }
 }
 
@@ -140,6 +153,10 @@ define_class!(
                     Tool::Pen => NativeShape::Pen {
                         pts: vec![(point.x, point.y)],
                     },
+                    Tool::Mosaic => NativeShape::Mosaic {
+                        pts: vec![(point.x, point.y)],
+                        size: 18.0,
+                    },
                     Tool::None => unreachable!(),
                 });
                 self.setNeedsDisplay(true);
@@ -176,6 +193,9 @@ define_class!(
                         *y2 = current_point.y;
                     }
                     Some(NativeShape::Pen { pts }) => {
+                        pts.push((current_point.x, current_point.y));
+                    }
+                    Some(NativeShape::Mosaic { pts, .. }) => {
                         pts.push((current_point.x, current_point.y));
                     }
                     None => {}
@@ -242,6 +262,7 @@ define_class!(
                 31 => self.ivars().tool.set(Tool::Ellipse),
                 0 => self.ivars().tool.set(Tool::Arrow),
                 35 => self.ivars().tool.set(Tool::Pen),
+                46 => self.ivars().tool.set(Tool::Mosaic),
                 _ => {}
             }
         }
@@ -272,6 +293,35 @@ define_class!(
                 let path = NSBezierPath::bezierPathWithRect(selection);
                 path.setLineWidth(1.5);
                 path.stroke();
+
+                // 选区尺寸提示
+                let font = NSFont::systemFontOfSize(11.0);
+                let white = NSColor::whiteColor();
+                let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+                let objects = [
+                    unsafe { &*(&*font as *const NSFont as *const AnyObject) },
+                    unsafe { &*(&*white as *const NSColor as *const AnyObject) },
+                ];
+                let attributes: Retained<NSDictionary<NSString, AnyObject>> =
+                    NSDictionary::from_slices(&keys, &objects);
+                let label = NSString::from_str(&format!(
+                    "{} × {}",
+                    selection.size.width.round(),
+                    selection.size.height.round()
+                ));
+                let text_size = unsafe { label.sizeWithAttributes(Some(&attributes)) };
+                let label_rect = NSRect::new(
+                    NSPoint::new(selection.origin.x + 6.0, selection.origin.y + 6.0),
+                    NSSize::new(text_size.width + 8.0, text_size.height + 4.0),
+                );
+                NSColor::colorWithWhite_alpha(0.0, 0.6).setFill();
+                NSBezierPath::fillRect(label_rect);
+                unsafe {
+                    label.drawAtPoint_withAttributes(
+                        NSPoint::new(label_rect.origin.x + 4.0, label_rect.origin.y + 2.0),
+                        Some(&attributes),
+                    );
+                }
             }
             for shape in self.ivars().shapes.borrow().iter() {
                 stroke_shape(shape);
@@ -308,6 +358,10 @@ fn convert_shape(shape: &NativeShape, selection_x: f64, selection_top: f64) -> N
         },
         NativeShape::Pen { pts } => NativeShape::Pen {
             pts: pts.into_iter().map(|(x, y)| (tx(x), ty(y))).collect(),
+        },
+        NativeShape::Mosaic { pts, size } => NativeShape::Mosaic {
+            pts: pts.into_iter().map(|(x, y)| (tx(x), ty(y))).collect(),
+            size,
         },
     }
 }

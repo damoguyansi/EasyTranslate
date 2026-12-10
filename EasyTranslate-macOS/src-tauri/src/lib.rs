@@ -211,6 +211,12 @@ pub fn run() {
                             x2: 700.0,
                             y2: 700.0,
                         },
+                        et_macos::overlay::NativeShape::Mosaic {
+                            pts: (0..8)
+                                .map(|index| (600.0 + index as f64 * 14.0, 560.0))
+                                .collect(),
+                            size: 18.0,
+                        },
                     ];
                     let copy_frame = frame.clone();
                     let _ = handle.run_on_main_thread(move || {
@@ -258,6 +264,16 @@ pub fn run() {
                                                     .collect(),
                                                 color: "#0a84ff".to_string(),
                                                 size: 3.0,
+                                            }
+                                        }
+                                        et_macos::overlay::NativeShape::Mosaic { pts, size } => {
+                                            et_macos::annotate::Shape::Mosaic {
+                                                pts: pts
+                                                    .into_iter()
+                                                    .map(|(x, y)| et_macos::annotate::Point { x, y })
+                                                    .collect(),
+                                                color: String::new(),
+                                                size,
                                             }
                                         }
                                     })
