@@ -11,6 +11,7 @@ pub mod pasteboard;
 pub mod permissions;
 pub mod qr;
 pub mod screen;
+pub mod scroll;
 pub mod selection;
 pub mod speech;
 pub mod windows;

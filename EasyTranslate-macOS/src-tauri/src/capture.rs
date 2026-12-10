@@ -576,6 +576,146 @@ fn create_pin_window(
     Ok(())
 }
 
+/// 滚动截图（暂未接入 UI：需要事件级滚动校准，见 docs/architecture.md）。
+#[allow(dead_code)]
+pub async fn capture_scroll(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rect: RectDto,
+    scale_factor: f64,
+) -> CmdResult<Value> {
+    let display = {
+        let guard = state
+            .capture
+            .session
+            .lock()
+            .map_err(|_| "截图会话不可用".to_string())?;
+        guard
+            .as_ref()
+            .map(|session| session.display)
+            .ok_or_else(|| "截图会话不存在".to_string())?
+    };
+    if rect.w < 24.0 || rect.h < 24.0 {
+        return Err("选区太小，无法滚动截图".to_string());
+    }
+    let scale = if scale_factor > 0.0 {
+        scale_factor
+    } else {
+        display.scale
+    };
+    let selection = Selection {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+    };
+    let max_height = (rect.h * scale * 8.0) as usize;
+
+    // 提示用户开始滚动（覆盖层随后隐藏，滚动事件才能到达目标应用）
+    let _ = std::process::Command::new("osascript")
+        .arg("-e")
+        .arg("display notification \"请缓慢滚动内容\" with title \"滚动截图进行中\" subtitle \"停止滚动约 1.5 秒后自动完成\"")
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    let result = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(et_macos::scroll::Rgba, usize), String> {
+            let first_frame = et_macos::screen::capture_display(display)?;
+            let mut accumulated = et_macos::scroll::crop(&first_frame, selection);
+            let mut segments = 1usize;
+            let started = std::time::Instant::now();
+            let mut last_change = started;
+            let mut last_tile: Option<et_macos::scroll::Rgba> = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(260));
+                if started.elapsed() > std::time::Duration::from_secs(15) {
+                    break;
+                }
+                let frame = et_macos::screen::capture_display(display)?;
+                let tile = et_macos::scroll::crop(&frame, selection);
+                let diff: f64 = (0..tile.data.len())
+                    .step_by(401)
+                    .map(|index| {
+                        (accumulated.data.get(index).copied().unwrap_or(0) as f64
+                            - tile.data[index] as f64)
+                            .abs()
+                    })
+                    .sum::<f64>()
+                    / (tile.data.len() / 401).max(1) as f64;
+                tracing::info!(
+                    diff,
+                    acc_h = accumulated.height,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "scroll tick"
+                );
+                // 静态帧（用户暂停或已滚到底）直接跳过，避免自相似内容被误判为位移
+                if let Some(previous) = &last_tile {
+                    let mut sum = 0f64;
+                    let mut count = 0usize;
+                    for index in (0..tile.data.len()).step_by(401) {
+                        sum += (previous.data[index] as f64 - tile.data[index] as f64).abs();
+                        count += 1;
+                    }
+                    if count > 0 && sum / (count as f64) < 0.8 {
+                        last_tile = Some(tile);
+                        continue;
+                    }
+                }
+                last_tile = Some(tile.clone());
+                if let Some(shift) = et_macos::scroll::find_shift(&accumulated, &tile) {
+                    tracing::info!(shift, "scroll shift");
+                    if shift >= 8 {
+                        et_macos::scroll::append(&mut accumulated, &tile, shift);
+                        segments += 1;
+                        last_change = std::time::Instant::now();
+                        if accumulated.height as usize >= max_height {
+                            break;
+                        }
+                    }
+                } else if segments > 1
+                    && last_change.elapsed() > std::time::Duration::from_millis(1500)
+                {
+                    break;
+                }
+            }
+            if segments <= 1 {
+                return Err("没有检测到滚动内容".to_string());
+            }
+            Ok((accumulated, segments))
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let (image, segments) = result;
+    let png = et_macos::screen::encode_png(&image.data, image.width, image.height)?;
+    if std::env::var_os("ET_SCROLL_TEST").is_some() {
+        let _ = std::fs::write("/tmp/et-scroll-stitched.png", &png);
+    }
+    et_macos::pasteboard::write_png(&png);
+    let data_url = format!("data:image/png;base64,{}", B64.encode(&png));
+    let logical_height = (image.height as f64 / scale).min(display.height * 0.85);
+    let pin_rect = RectDto {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: logical_height,
+    };
+    create_pin_window(&app, &state, &display, &pin_rect, &data_url)?;
+    if let Some(popup) = app.get_webview_window("popup") {
+        let _ = popup.emit(
+            "capture:done",
+            json!({ "message": format!("滚动截图已拼接 {segments} 段，已复制到剪贴板") }),
+        );
+    }
+    Ok(json!({
+        "ok": true,
+        "segments": segments,
+        "width": image.width,
+        "height": image.height
+    }))
+}
+
 /// 钉图页面加载完成后调用：取回图片并显示窗口。
 #[tauri::command]
 pub fn pin_ready(window: tauri::WebviewWindow, state: State<'_, AppState>) -> CmdResult<()> {

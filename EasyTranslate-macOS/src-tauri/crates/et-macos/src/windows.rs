@@ -19,6 +19,7 @@ pub struct WindowInfo {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    pub pid: i32,
 }
 
 const IGNORED_OWNERS: [&str; 5] = [
@@ -111,9 +112,28 @@ pub fn list_on_screen(exclude_pid: i32) -> Vec<WindowInfo> {
             y,
             w,
             h,
+            pid,
         });
     }
     out
+}
+
+/// 激活包含指定全局点（点坐标）的应用，便于把滚动事件发给它。
+pub fn activate_app_at(x: f64, y: f64) -> bool {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    for info in list_on_screen(0) {
+        if info.pid <= 0 {
+            continue;
+        }
+        if x >= info.x && x <= info.x + info.w && y >= info.y && y <= info.y + info.h {
+            if let Some(app) =
+                NSRunningApplication::runningApplicationWithProcessIdentifier(info.pid)
+            {
+                return app.activateWithOptions(NSApplicationActivationOptions::empty());
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
