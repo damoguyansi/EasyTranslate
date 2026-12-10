@@ -1,20 +1,27 @@
-//! 原生截图覆盖层（骨架）：全屏 AppKit 窗口、选区、复制/取消。
-//!
-//! 目前只实现选区与复制，标注工具条/放大镜后续增量补齐。
+//! 原生截图覆盖层：全屏 AppKit 窗口、选区、基础标注、复制/取消。
 
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent, NSImage,
-    NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSBezierPath, NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent,
+    NSImage, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_image_io::CGImageSource;
 
-type CopyHandler = Box<dyn Fn(f64, f64, f64, f64)>;
+/// 覆盖层标注（视图坐标，左下原点）。
+#[derive(Clone, Debug)]
+pub enum NativeShape {
+    Rect { x: f64, y: f64, w: f64, h: f64 },
+    Ellipse { x: f64, y: f64, w: f64, h: f64 },
+    Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
+    Pen { pts: Vec<(f64, f64)> },
+}
+
+type CopyHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
 type CancelHandler = Box<dyn Fn()>;
 
 thread_local! {
@@ -23,11 +30,68 @@ thread_local! {
     static OVERLAY_WINDOWS: RefCell<Vec<Retained<NSWindow>>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    None,
+    Rect,
+    Ellipse,
+    Arrow,
+    Pen,
+}
+
 struct OverlayIvars {
     image: Retained<NSImage>,
     selection: Cell<NSRect>,
-    dragging: Cell<bool>,
     origin: Cell<NSPoint>,
+    dragging: Cell<bool>,
+    tool: Cell<Tool>,
+    shapes: RefCell<Vec<NativeShape>>,
+    current: RefCell<Option<NativeShape>>,
+}
+
+fn blue() -> Retained<NSColor> {
+    NSColor::colorWithRed_green_blue_alpha(0.04, 0.52, 1.0, 1.0)
+}
+
+fn stroke_shape(shape: &NativeShape) {
+    blue().setStroke();
+    match shape {
+        NativeShape::Rect { x, y, w, h } => {
+            let path = NSBezierPath::bezierPathWithRect(NSRect::new(
+                NSPoint::new(*x, *y),
+                NSSize::new(*w, *h),
+            ));
+            path.setLineWidth(3.0);
+            path.stroke();
+        }
+        NativeShape::Ellipse { x, y, w, h } => {
+            let path = NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
+                NSPoint::new(*x, *y),
+                NSSize::new(*w, *h),
+            ));
+            path.setLineWidth(3.0);
+            path.stroke();
+        }
+        NativeShape::Arrow { x1, y1, x2, y2 } => {
+            let path = NSBezierPath::bezierPath();
+            path.moveToPoint(NSPoint::new(*x1, *y1));
+            path.lineToPoint(NSPoint::new(*x2, *y2));
+            path.setLineWidth(3.0);
+            path.stroke();
+        }
+        NativeShape::Pen { pts } => {
+            let path = NSBezierPath::bezierPath();
+            for (index, (x, y)) in pts.iter().enumerate() {
+                if index == 0 {
+                    path.moveToPoint(NSPoint::new(*x, *y));
+                } else {
+                    path.lineToPoint(NSPoint::new(*x, *y));
+                }
+            }
+            path.setLineWidth(3.0);
+            path.stroke();
+        }
+    }
 }
 
 define_class!(
@@ -50,9 +114,42 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let point = event.locationInWindow();
+            let tool = self.ivars().tool.get();
+            if tool != Tool::None {
+                self.ivars().origin.set(point);
+                self.ivars().dragging.set(true);
+                *self.ivars().current.borrow_mut() = Some(match tool {
+                    Tool::Rect => NativeShape::Rect {
+                        x: point.x,
+                        y: point.y,
+                        w: 0.0,
+                        h: 0.0,
+                    },
+                    Tool::Ellipse => NativeShape::Ellipse {
+                        x: point.x,
+                        y: point.y,
+                        w: 0.0,
+                        h: 0.0,
+                    },
+                    Tool::Arrow => NativeShape::Arrow {
+                        x1: point.x,
+                        y1: point.y,
+                        x2: point.x,
+                        y2: point.y,
+                    },
+                    Tool::Pen => NativeShape::Pen {
+                        pts: vec![(point.x, point.y)],
+                    },
+                    Tool::None => unreachable!(),
+                });
+                self.setNeedsDisplay(true);
+                return;
+            }
             self.ivars().origin.set(point);
             self.ivars().dragging.set(true);
-            self.ivars().selection.set(NSRect::new(point, NSSize::new(0.0, 0.0)));
+            self.ivars()
+                .selection
+                .set(NSRect::new(point, NSSize::new(0.0, 0.0)));
             self.setNeedsDisplay(true);
         }
 
@@ -61,11 +158,38 @@ define_class!(
             if !self.ivars().dragging.get() {
                 return;
             }
-            let current = event.locationInWindow();
+            let current_point = event.locationInWindow();
             let origin = self.ivars().origin.get();
+            let tool = self.ivars().tool.get();
+            if tool != Tool::None {
+                let mut current = self.ivars().current.borrow_mut();
+                match current.as_mut() {
+                    Some(NativeShape::Rect { x, y, w, h })
+                    | Some(NativeShape::Ellipse { x, y, w, h }) => {
+                        *x = origin.x.min(current_point.x);
+                        *y = origin.y.min(current_point.y);
+                        *w = (current_point.x - origin.x).abs();
+                        *h = (current_point.y - origin.y).abs();
+                    }
+                    Some(NativeShape::Arrow { x2, y2, .. }) => {
+                        *x2 = current_point.x;
+                        *y2 = current_point.y;
+                    }
+                    Some(NativeShape::Pen { pts }) => {
+                        pts.push((current_point.x, current_point.y));
+                    }
+                    None => {}
+                }
+                drop(current);
+                self.setNeedsDisplay(true);
+                return;
+            }
             let rect = NSRect::new(
-                NSPoint::new(origin.x.min(current.x), origin.y.min(current.y)),
-                NSSize::new((current.x - origin.x).abs(), (current.y - origin.y).abs()),
+                NSPoint::new(origin.x.min(current_point.x), origin.y.min(current_point.y)),
+                NSSize::new(
+                    (current_point.x - origin.x).abs(),
+                    (current_point.y - origin.y).abs(),
+                ),
             );
             self.ivars().selection.set(rect);
             self.setNeedsDisplay(true);
@@ -74,13 +198,16 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             self.ivars().dragging.set(false);
+            if let Some(shape) = self.ivars().current.borrow_mut().take() {
+                self.ivars().shapes.borrow_mut().push(shape);
+            }
+            self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             match event.keyCode() {
                 53 => {
-                    // Esc
                     CANCEL_HANDLER.with(|handler| {
                         if let Some(handler) = handler.borrow().as_ref() {
                             handler();
@@ -88,21 +215,33 @@ define_class!(
                     });
                 }
                 36 | 76 => {
-                    // Return / Enter
                     let selection = self.ivars().selection.get();
                     let height = self.bounds().size.height;
+                    let top = selection.origin.y + selection.size.height;
                     let rect = (
                         selection.origin.x,
-                        height - (selection.origin.y + selection.size.height),
+                        height - top,
                         selection.size.width,
                         selection.size.height,
                     );
+                    let shapes: Vec<NativeShape> = self
+                        .ivars()
+                        .shapes
+                        .borrow()
+                        .iter()
+                        .map(|shape| convert_shape(shape, selection.origin.x, top))
+                        .collect();
                     COPY_HANDLER.with(|handler| {
                         if let Some(handler) = handler.borrow().as_ref() {
-                            handler(rect.0, rect.1, rect.2, rect.3);
+                            handler(rect.0, rect.1, rect.2, rect.3, shapes);
                         }
                     });
                 }
+                // r / o / a / p 切换标注工具
+                15 => self.ivars().tool.set(Tool::Rect),
+                31 => self.ivars().tool.set(Tool::Ellipse),
+                0 => self.ivars().tool.set(Tool::Arrow),
+                35 => self.ivars().tool.set(Tool::Pen),
                 _ => {}
             }
         }
@@ -114,7 +253,7 @@ define_class!(
             image.drawInRect(bounds);
 
             NSColor::colorWithRed_green_blue_alpha(0.0, 0.0, 0.0, 0.42).setFill();
-            objc2_app_kit::NSBezierPath::fillRect(bounds);
+            NSBezierPath::fillRect(bounds);
 
             let selection = self.ivars().selection.get();
             if selection.size.width > 1.0 && selection.size.height > 1.0 {
@@ -129,14 +268,49 @@ define_class!(
                     NSCompositingOperation::SourceOver,
                     1.0,
                 );
-                NSColor::colorWithRed_green_blue_alpha(0.04, 0.52, 1.0, 1.0).setStroke();
-                let path = objc2_app_kit::NSBezierPath::bezierPathWithRect(selection);
+                blue().setStroke();
+                let path = NSBezierPath::bezierPathWithRect(selection);
                 path.setLineWidth(1.5);
                 path.stroke();
+            }
+            for shape in self.ivars().shapes.borrow().iter() {
+                stroke_shape(shape);
+            }
+            if let Some(shape) = self.ivars().current.borrow().as_ref() {
+                stroke_shape(shape);
             }
         }
     }
 );
+
+/// 把视图坐标（左下原点）的标注转换为相对选区左上角的坐标。
+fn convert_shape(shape: &NativeShape, selection_x: f64, selection_top: f64) -> NativeShape {
+    let tx = |x: f64| x - selection_x;
+    let ty = |y: f64| selection_top - y;
+    match shape.clone() {
+        NativeShape::Rect { x, y, w, h } => NativeShape::Rect {
+            x: tx(x),
+            y: ty(y + h),
+            w,
+            h,
+        },
+        NativeShape::Ellipse { x, y, w, h } => NativeShape::Ellipse {
+            x: tx(x),
+            y: ty(y + h),
+            w,
+            h,
+        },
+        NativeShape::Arrow { x1, y1, x2, y2 } => NativeShape::Arrow {
+            x1: tx(x1),
+            y1: ty(y1),
+            x2: tx(x2),
+            y2: ty(y2),
+        },
+        NativeShape::Pen { pts } => NativeShape::Pen {
+            pts: pts.into_iter().map(|(x, y)| (tx(x), ty(y))).collect(),
+        },
+    }
+}
 
 /// 原生覆盖层配置。
 pub struct OverlayConfig<'a> {
@@ -146,6 +320,7 @@ pub struct OverlayConfig<'a> {
     pub width: f64,
     pub height: f64,
     pub preset: Option<(f64, f64, f64, f64)>,
+    pub preset_shapes: Vec<NativeShape>,
 }
 
 /// 显示原生覆盖层；屏幕坐标为左上原点，尺寸单位为点。
@@ -161,6 +336,7 @@ pub fn show(
         width,
         height,
         preset,
+        preset_shapes,
     } = config;
     let mtm = MainThreadMarker::new().ok_or_else(|| "需在主线程".to_string())?;
     let size = NSSize::new(width, height);
@@ -209,8 +385,11 @@ pub fn show(
         let this = mtm.alloc::<OverlayView>().set_ivars(OverlayIvars {
             image,
             selection: Cell::new(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))),
-            dragging: Cell::new(false),
             origin: Cell::new(NSPoint::new(0.0, 0.0)),
+            dragging: Cell::new(false),
+            tool: Cell::new(Tool::None),
+            shapes: RefCell::new(preset_shapes),
+            current: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     };

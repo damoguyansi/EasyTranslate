@@ -198,24 +198,93 @@ pub fn run() {
                     let scale = display.scale;
                     let frame = std::sync::Arc::new(frame);
                     let preset = Some((200.0, (size.1 - 600.0).max(0.0), 600.0, 400.0));
+                    let preset_shapes = vec![
+                        et_macos::overlay::NativeShape::Rect {
+                            x: 260.0,
+                            y: 560.0,
+                            w: 220.0,
+                            h: 130.0,
+                        },
+                        et_macos::overlay::NativeShape::Arrow {
+                            x1: 520.0,
+                            y1: 600.0,
+                            x2: 700.0,
+                            y2: 700.0,
+                        },
+                    ];
                     let copy_frame = frame.clone();
                     let _ = handle.run_on_main_thread(move || {
-                        let on_copy = Box::new(move |x: f64, y: f64, w: f64, h: f64| {
-                            let selection = et_macos::annotate::Selection { x, y, w, h };
-                            if let Ok(composed) =
-                                et_macos::annotate::compose(&copy_frame, selection, scale, &[])
-                            {
-                                if let Ok(png) = et_macos::screen::encode_png(
-                                    &composed.rgba,
-                                    composed.width,
-                                    composed.height,
+                        let on_copy = Box::new(
+                            move |x: f64, y: f64, w: f64, h: f64, native_shapes: Vec<et_macos::overlay::NativeShape>| {
+                                let selection = et_macos::annotate::Selection { x, y, w, h };
+                                let shapes: Vec<et_macos::annotate::Shape> = native_shapes
+                                    .into_iter()
+                                    .map(|shape| match shape {
+                                        et_macos::overlay::NativeShape::Rect { x, y, w, h } => {
+                                            et_macos::annotate::Shape::Rect {
+                                                x,
+                                                y,
+                                                w,
+                                                h,
+                                                color: "#0a84ff".to_string(),
+                                                size: 3.0,
+                                            }
+                                        }
+                                        et_macos::overlay::NativeShape::Ellipse { x, y, w, h } => {
+                                            et_macos::annotate::Shape::Ellipse {
+                                                x,
+                                                y,
+                                                w,
+                                                h,
+                                                color: "#0a84ff".to_string(),
+                                                size: 3.0,
+                                            }
+                                        }
+                                        et_macos::overlay::NativeShape::Arrow { x1, y1, x2, y2 } => {
+                                            et_macos::annotate::Shape::Arrow {
+                                                x1,
+                                                y1,
+                                                x2,
+                                                y2,
+                                                color: "#0a84ff".to_string(),
+                                                size: 3.0,
+                                            }
+                                        }
+                                        et_macos::overlay::NativeShape::Pen { pts } => {
+                                            et_macos::annotate::Shape::Pen {
+                                                pts: pts
+                                                    .into_iter()
+                                                    .map(|(x, y)| et_macos::annotate::Point { x, y })
+                                                    .collect(),
+                                                color: "#0a84ff".to_string(),
+                                                size: 3.0,
+                                            }
+                                        }
+                                    })
+                                    .collect();
+                                if let Ok(composed) = et_macos::annotate::compose(
+                                    &copy_frame,
+                                    selection,
+                                    scale,
+                                    &shapes,
                                 ) {
-                                    et_macos::pasteboard::write_png(&png);
-                                    eprintln!("[native-overlay] copied {}x{} selection", w, h);
+                                    if let Ok(png) = et_macos::screen::encode_png(
+                                        &composed.rgba,
+                                        composed.width,
+                                        composed.height,
+                                    ) {
+                                        et_macos::pasteboard::write_png(&png);
+                                        eprintln!(
+                                            "[native-overlay] copied {}x{} selection with {} shapes",
+                                            w,
+                                            h,
+                                            shapes.len()
+                                        );
+                                    }
                                 }
-                            }
-                            et_macos::overlay::close_all();
-                        });
+                                et_macos::overlay::close_all();
+                            },
+                        );
                         let on_cancel = Box::new(|| {
                             et_macos::overlay::close_all();
                         });
@@ -226,6 +295,7 @@ pub fn run() {
                             width: size.0,
                             height: size.1,
                             preset,
+                            preset_shapes,
                         };
                         if let Err(error) = et_macos::overlay::show(config, on_copy, on_cancel) {
                             eprintln!("[native-overlay] failed: {error}");
