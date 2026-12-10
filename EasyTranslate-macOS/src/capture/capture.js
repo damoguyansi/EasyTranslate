@@ -83,6 +83,13 @@ api.invoke('capture:meta')
 
 async function openSession(msg) {
   reset();
+  api
+    .invoke('capture:scroll-enabled')
+    .then((enabled) => {
+      const button = document.querySelector('[data-act="scroll"]');
+      if (button) button.hidden = !enabled;
+    })
+    .catch(() => {});
   S.session = msg.session;
   S.mode = msg.mode || 'annotate';
   S.W = msg.width;
@@ -726,6 +733,27 @@ async function act(name) {
       }
     } catch {
       document.body.classList.remove('hidden-ui');
+    }
+    return;
+  }
+  if (name === 'scroll') {
+    document.body.classList.add('hidden-ui');
+    ctx.clearRect(0, 0, S.W, S.H);
+    fxc.clearRect(0, 0, S.W, S.H);
+    try {
+      const result = await api.invoke('capture:scroll', {
+        rect: { ...S.sel },
+        scaleFactor: S.k
+      });
+      if (!result || result.ok === false) {
+        throw new Error(result?.message || '滚动截图失败');
+      }
+      await api.invoke('capture:cancel');
+    } catch (error) {
+      document.body.classList.remove('hidden-ui');
+      paintStage();
+      schedule();
+      flash(String(error.message || error));
     }
     return;
   }

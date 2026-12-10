@@ -97,6 +97,11 @@ const LEGACY = {
   'capture:meta': () => ['capture_meta', {}],
   'capture:log': (message) => ['capture_log', { message: String(message ?? '') }],
   'capture:finish': (payload = {}) => ['capture_finish', { request: payload }],
+  'capture:scroll-enabled': () => ['capture_scroll_enabled', {}],
+  'capture:scroll': (payload = {}) => [
+    'capture_scroll',
+    { rect: payload.rect, scaleFactor: payload.scaleFactor ?? 1 }
+  ],
   'capture:cancel': () => ['capture_cancel', {}],
   'capture:ready': (payload = {}) => ['capture_overlay_ready', { session: payload?.session }],
   'capture:close-all-pins': () => ['capture_close_all_pins', {}]

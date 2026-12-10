@@ -323,6 +323,7 @@ pub fn run() {
             capture::capture_overlay_ready,
             capture::capture_cancel,
             capture::capture_finish,
+            capture::capture_scroll_enabled,
             capture::capture_close_all_pins,
             capture::capture_has_pins,
             capture::pin_ready,

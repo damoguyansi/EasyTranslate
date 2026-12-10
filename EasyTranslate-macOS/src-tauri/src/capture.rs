@@ -629,7 +629,13 @@ fn create_pin_window_webview(
     Ok(())
 }
 
-/// 滚动截图：手动滚动 + 事件级增量校准 + 自动拼接（暂不暴露 UI，待真机校准）。
+/// 滚动截图是否启用（实验功能，需 ET_SCROLL_EXPERIMENTAL=1）。
+#[tauri::command]
+pub fn capture_scroll_enabled() -> bool {
+    std::env::var_os("ET_SCROLL_EXPERIMENTAL").is_some()
+}
+
+/// 滚动截图：手动滚动 + 事件级增量校准 + 自动拼接（实验功能，需环境变量启用）。
 #[allow(dead_code)]
 pub async fn capture_scroll(
     app: AppHandle,
@@ -637,6 +643,9 @@ pub async fn capture_scroll(
     rect: RectDto,
     scale_factor: f64,
 ) -> CmdResult<Value> {
+    if std::env::var_os("ET_SCROLL_EXPERIMENTAL").is_none() {
+        return Err("滚动截图是实验功能，需设置 ET_SCROLL_EXPERIMENTAL=1 启用".to_string());
+    }
     let display = {
         let guard = state
             .capture

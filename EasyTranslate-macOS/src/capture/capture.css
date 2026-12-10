@@ -66,3 +66,5 @@ body.hidden-ui #stage, body.hidden-ui #fx { display: none !important; }
   padding: 10px 18px; border-radius: 10px; background: rgba(0, 0, 0, .78); color: #fff; font-size: 13px;
 }
 .flash.show { display: block; }
+
+[hidden] { display: none !important; }
