@@ -424,10 +424,3 @@ api.invoke('draft:get', 'workspace-json').then(async (value) => {
   applyOpen(pending || {});
   refresh();
 });
-
-// 开发自检：与合成滚动事件同步滚动编辑器内容（验证事件校准拼接）
-api.on('test:scroll', (options = {}) => {
-  const step = Number(options.step) || 300;
-  const scroller = document.querySelector('.cm-scroller');
-  if (scroller) scroller.scrollTop += step;
-});

@@ -20,13 +20,18 @@ pub fn warp_cursor(x: f64, y: f64) {
 
 /// 发送垂直像素滚动事件（负值向下滚动内容）。
 pub fn post_scroll_pixels(delta: i32) -> bool {
-    use core_graphics::event::{CGEvent, CGEventTapLocation, ScrollEventUnit};
+    use core_graphics::event::{CGEvent, CGEventTapLocation, EventField, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         return false;
     };
     match CGEvent::new_scroll_event(source, ScrollEventUnit::PIXEL, 1, delta, 0, 0) {
         Ok(event) => {
+            // 标记为连续滚动并设置相位，否则 WKWebView 会忽略合成滚动
+            event.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS, 1);
+            event.set_integer_value_field(99, 2); // kCGScrollWheelEventScrollPhase: changed
+            event.post(CGEventTapLocation::HID);
+            event.set_integer_value_field(99, 4); // ended
             event.post(CGEventTapLocation::HID);
             true
         }

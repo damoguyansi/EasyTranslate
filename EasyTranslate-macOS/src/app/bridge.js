@@ -107,8 +107,7 @@ const PENDING = {
   'popup:hide': () => null,
   'app:quit': () => null,
   'workspace:open-file': () => null,
-  'workspace:save-file': () => null,
-  'test:scroll': () => null
+  'workspace:save-file': () => null
 };
 
 const memory = { history: [] };
