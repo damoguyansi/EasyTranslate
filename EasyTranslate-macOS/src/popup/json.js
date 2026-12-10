@@ -125,6 +125,48 @@ export function initJson() {
     }
     return undefined;
   });
+  $('#jsonRepair').addEventListener('click', async () => {
+    if (!ta.value.trim()) return toast('请先输入 JSON', 'error');
+    try {
+      const result = await api.invoke('json:repair', ta.value);
+      if (!result?.ok) return toast(result?.error?.message || '修复失败', 'error');
+      setText(result.text);
+      toast(result.changed ? '已修复常见语法问题' : '内容本身就是合法 JSON');
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+    return undefined;
+  });
+
+  async function unicodeConvert(direction) {
+    if (!ta.value) return undefined;
+    try {
+      const result = await api.invoke('codec:convert', 'unicode', direction, ta.value, false);
+      if (!result?.ok) return toast(result?.error?.message || 'Unicode 转换失败', 'error');
+      setText(result.text);
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+    return undefined;
+  }
+  $('#jsonUnicodeEnc').addEventListener('click', () => unicodeConvert('encode'));
+  $('#jsonUnicodeDec').addEventListener('click', () => unicodeConvert('decode'));
+
+  $('#jsonXml').addEventListener('click', async () => {
+    const text = ta.value.trim();
+    if (!text) return toast('请先输入内容', 'error');
+    const toJson = text.startsWith('<');
+    try {
+      const result = await api.invoke('json:convert', text, toJson ? 'json' : 'xml', toJson ? 'auto' : 'json');
+      if (!result?.ok) return toast(result?.error?.message || '转换失败', 'error');
+      setText(result.text);
+      toast(toJson ? '已转换为 JSON' : '已转换为 XML');
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+    return undefined;
+  });
+
   $('#jsonCopy').addEventListener('click', () => copyText(ta.value));
   $('#jsonClear').addEventListener('click', () => setText(''));
   $('#jsonOpen').addEventListener('click', () => api.invoke('workspace:open', { tool: 'json', text: ta.value }));

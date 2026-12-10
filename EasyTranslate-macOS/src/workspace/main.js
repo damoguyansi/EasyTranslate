@@ -195,6 +195,35 @@ $('#fromU').addEventListener('click', () =>
     return result.text;
   })
 );
+$('#repair').addEventListener('click', async () => {
+  const text = editor.value;
+  if (!text.trim()) return toast('请先输入内容', 'error');
+  try {
+    const result = await api.invoke('json:repair', text);
+    if (!result?.ok) return toast(result?.error?.message || '修复失败', 'error');
+    editor.setValue(result.text);
+    toast(result.changed ? '已修复常见语法问题' : '内容本身就是合法 JSON');
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+  return undefined;
+});
+
+$('#xml').addEventListener('click', async () => {
+  const text = editor.value.trim();
+  if (!text) return toast('请先输入内容', 'error');
+  const toJson = text.startsWith('<');
+  try {
+    const result = await api.invoke('json:convert', text, toJson ? 'json' : 'xml', toJson ? 'auto' : 'json');
+    if (!result?.ok) return toast(result?.error?.message || '转换失败', 'error');
+    editor.setValue(result.text);
+    toast(toJson ? '已转换为 JSON' : '已转换为 XML');
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+  return undefined;
+});
+
 $('#indent').addEventListener('change', (e) => {
   indent = e.target.value;
   editor.setIndent(indent);

@@ -42,7 +42,132 @@ fn to_pretty(value: &Value, indent: &str) -> Result<String, JsonError> {
     String::from_utf8(buf).map_err(|_| JsonError::plain("格式化结果不是有效 UTF-8"))
 }
 
+/* ---------- 原样保留标量的格式化 / 压缩（大整数不丢精度） ---------- */
+
+fn tokenize_json(text: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        match ch {
+            c if c.is_whitespace() => {
+                chars.next();
+            }
+            '"' => {
+                let mut token = String::from("\"");
+                chars.next();
+                let mut escaped = false;
+                loop {
+                    let next = chars.next()?;
+                    token.push(next);
+                    if escaped {
+                        escaped = false;
+                    } else if next == '\\' {
+                        escaped = true;
+                    } else if next == '"' {
+                        break;
+                    }
+                }
+                tokens.push(token);
+            }
+            '{' | '}' | '[' | ']' | ':' | ',' => {
+                tokens.push(ch.to_string());
+                chars.next();
+            }
+            _ => {
+                let mut token = String::new();
+                while let Some(&next) = chars.peek() {
+                    if next.is_whitespace() || "{}[]:,\"".contains(next) {
+                        break;
+                    }
+                    token.push(next);
+                    chars.next();
+                }
+                if token.is_empty() {
+                    return None;
+                }
+                tokens.push(token);
+            }
+        }
+    }
+    Some(tokens)
+}
+
+fn indent_unit(indent: &str) -> &'static str {
+    match indent.trim() {
+        "tab" | "Tab" | "\t" => "\t",
+        "4" => "    ",
+        "0" => "",
+        _ => "  ",
+    }
+}
+
+/// 按原始标量文本重新排版（不经过 Value，因此任意长度整数都保持原样）。
+pub fn format_preserving_scalars(text: &str, indent: &str) -> Option<String> {
+    let tokens = tokenize_json(text)?;
+    let unit = indent_unit(indent);
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    let mut level = 0usize;
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let token = tokens[index].as_str();
+        match token {
+            "{" | "[" => {
+                let close = if token == "{" { "}" } else { "]" };
+                if tokens.get(index + 1).map(String::as_str) == Some(close) {
+                    out.push_str(token);
+                    out.push_str(close);
+                    index += 2;
+                    continue;
+                }
+                out.push_str(token);
+                level += 1;
+                out.push('\n');
+                for _ in 0..level {
+                    out.push_str(unit);
+                }
+            }
+            "}" | "]" => {
+                level = level.saturating_sub(1);
+                out.push('\n');
+                for _ in 0..level {
+                    out.push_str(unit);
+                }
+                out.push_str(token);
+            }
+            "," => {
+                out.push(',');
+                out.push('\n');
+                for _ in 0..level {
+                    out.push_str(unit);
+                }
+            }
+            ":" => out.push_str(": "),
+            other => out.push_str(other),
+        }
+        index += 1;
+    }
+    // 清理末行多余缩进
+    Some(out.trim_end().to_string())
+}
+
+/// 压缩但保留标量原文。
+pub fn minify_preserving_scalars(text: &str) -> Option<String> {
+    let tokens = tokenize_json(text)?;
+    Some(tokens.concat())
+}
+
 pub fn format_json(text: &str, indent: &str, sort_keys: bool) -> Result<FormatOutcome, JsonError> {
+    // 严格 JSON 且不需要排序：走保真路径，保留大整数/原始字符串
+    if !sort_keys && serde_json::from_str::<serde_json::Value>(text).is_ok() {
+        if let Some(preserved) = format_preserving_scalars(text, indent) {
+            return Ok(FormatOutcome {
+                text: preserved,
+                unwrapped: 0,
+                loose: false,
+                error: None,
+            });
+        }
+    }
     match parse_smart(text) {
         Ok(Parsed { value, unwrapped }) => {
             let value = if sort_keys {
@@ -71,6 +196,11 @@ pub fn format_json(text: &str, indent: &str, sort_keys: bool) -> Result<FormatOu
 
 /// 压缩；保留键序。
 pub fn minify_json(text: &str) -> Result<String, JsonError> {
+    if serde_json::from_str::<serde_json::Value>(text).is_ok() {
+        if let Some(preserved) = minify_preserving_scalars(text) {
+            return Ok(preserved);
+        }
+    }
     let parsed = parse_smart(text)?;
     serde_json::to_string(&parsed.value).map_err(|e| JsonError::plain(e.to_string()))
 }
@@ -328,6 +458,26 @@ mod tests {
         assert_eq!(join_path_index("$.a", 0), "$.a[0]");
         assert_eq!(value_type(&json!(null)), "null");
         assert_eq!(value_type(&json!({})), "object");
+    }
+
+    #[test]
+    fn big_integers_keep_precision() {
+        // 超过 i64/u64 的整数也必须按原文保留，避免 JS 式精度丢失
+        for raw in [
+            "9223372036854775807",
+            "18446744073709551615",
+            "123456789012345678901234567890",
+        ] {
+            let text = format!("{{\"id\":{raw}}}");
+            let formatted = format_json(&text, "2", false).unwrap();
+            assert!(
+                formatted.text.contains(raw),
+                "格式化丢失精度：{}",
+                formatted.text
+            );
+            let minified = minify_json(&text).unwrap();
+            assert!(minified.contains(raw), "压缩丢失精度：{minified}");
+        }
     }
 
     #[test]

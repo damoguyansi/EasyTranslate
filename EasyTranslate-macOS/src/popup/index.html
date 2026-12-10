@@ -83,6 +83,12 @@
           <button class="icon-btn" id="jsonClear" data-icon="trash" title="清空"></button>
           <button class="icon-btn" id="jsonOpen" data-icon="external" title="在工作台中打开（树形视图）"></button>
         </div>
+        <div class="toolbar secondary">
+          <button class="btn" id="jsonRepair" title="修复缺失引号/尾逗号等常见错误">修复</button>
+          <button class="btn" id="jsonUnicodeEnc" title="中文 → \uXXXX">Unicode 编码</button>
+          <button class="btn" id="jsonUnicodeDec" title="\uXXXX → 中文">Unicode 解码</button>
+          <button class="btn" id="jsonXml" title="JSON ↔ XML 智能转换">转 XML</button>
+        </div>
         <div class="card editor-card">
           <textarea id="jsonText" class="code-area mono selectable" spellcheck="false" placeholder="粘贴 JSON，⌘↩ 格式化"></textarea>
         </div>
