@@ -83,6 +83,96 @@ pub struct Composed {
     pub height: u32,
 }
 
+/// 给「窗口截图」加 macOS 风格阴影与圆角，返回新图与四周留白（设备像素）。
+pub fn with_window_shadow(image: &Composed, scale: f64) -> (Composed, u32) {
+    let scale = scale.max(1.0);
+    let pad = ((26.0 * scale).round() as u32).clamp(8, 120);
+    let blur = (16.0 * scale).max(4.0);
+    let radius = (10.0 * scale).max(2.0);
+    let offset = (9.0 * scale).round() as i32;
+    let width = image.width + pad * 2;
+    let height = image.height + pad * 2;
+    let mut out = vec![0u8; (width * height * 4) as usize];
+
+    let left = pad as f64;
+    let top = pad as f64;
+    let right = (pad + image.width) as f64;
+    let bottom = (pad + image.height) as f64;
+    let cx = (left + right) / 2.0;
+    let cy = (top + bottom) / 2.0 + offset as f64;
+    let half_w = (right - left) / 2.0;
+    let half_h = (bottom - top) / 2.0;
+
+    // 1) 只计算四周留白区域的软阴影（内部会被窗口图像覆盖）
+    for y in 0..height {
+        for x in 0..width {
+            if x >= pad && x < pad + image.width && y >= pad && y < pad + image.height {
+                continue;
+            }
+            let px = x as f64 + 0.5 - cx;
+            let py = y as f64 + 0.5 - cy;
+            let qx = (px.abs() - (half_w - radius)).max(0.0);
+            let qy = (py.abs() - (half_h - radius)).max(0.0);
+            let dist = (qx * qx + qy * qy).sqrt() - radius;
+            let t = ((dist - 3.0) / blur).clamp(0.0, 1.0);
+            let alpha = (1.0 - t) * (1.0 - t) * 0.55;
+            if alpha > 0.002 {
+                out[((y * width + x) * 4 + 3) as usize] = (alpha * 255.0).round() as u8;
+            }
+        }
+    }
+
+    // 2) 图像本体（保持原始像素）
+    for y in 0..image.height {
+        let src = (y * image.width * 4) as usize;
+        let dst = (((y + pad) * width + pad) * 4) as usize;
+        let len = (image.width * 4) as usize;
+        out[dst..dst + len].copy_from_slice(&image.rgba[src..src + len]);
+    }
+
+    // 3) 四角圆角遮罩
+    let r = radius.round() as i64;
+    let corners = [
+        (0i64, 0i64),
+        (image.width as i64 - r, 0),
+        (0, image.height as i64 - r),
+        (image.width as i64 - r, image.height as i64 - r),
+    ];
+    for (ox, oy) in corners {
+        for y in oy..(oy + r).min(image.height as i64) {
+            for x in ox..(ox + r).min(image.width as i64) {
+                let ccx = if ox == 0 {
+                    radius
+                } else {
+                    image.width as f64 - radius
+                };
+                let ccy = if oy == 0 {
+                    radius
+                } else {
+                    image.height as f64 - radius
+                };
+                let dx = x as f64 + 0.5 - ccx;
+                let dy = y as f64 + 0.5 - ccy;
+                let dist = (dx * dx + dy * dy).sqrt() - radius;
+                let coverage = (1.0 - dist / 1.5).clamp(0.0, 1.0);
+                if coverage < 1.0 {
+                    let index = ((((y as u32) + pad) * width + (x as u32) + pad) * 4 + 3) as usize;
+                    out[index] = (out[index] as f64 * coverage).round() as u8;
+                }
+            }
+        }
+    }
+
+    (
+        Composed {
+            rgba: out,
+            width,
+            height,
+        },
+        pad,
+    )
+}
+
 fn parse_color(value: &str) -> (f64, f64, f64, f64) {
     let hex = value.trim().trim_start_matches('#');
     let component = |index: usize| -> f64 {

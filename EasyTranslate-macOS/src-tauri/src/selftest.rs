@@ -210,6 +210,7 @@ pub fn run_blocking() -> ! {
         "JSONPath 查询",
     );
     ok &= check("ocr", capture_test_ocr(), "Vision OCR 识别");
+    ok &= check("window-shadow", capture_test_shadow(), "窗口阴影渲染");
     ok &= check(
         "json-jq",
         et_core::json::run_query(
@@ -327,6 +328,51 @@ fn capture_test_ocr() -> bool {
                     false
                 }
             }
+        }
+        None => false,
+    }
+}
+
+fn capture_test_shadow() -> bool {
+    match et_macos::screen::active_displays().into_iter().next() {
+        Some(display) => {
+            let Ok(frame) = et_macos::screen::capture_display(display) else {
+                return false;
+            };
+            let selection = et_macos::annotate::Selection {
+                x: 200.0,
+                y: 200.0,
+                w: 640.0,
+                h: 400.0,
+            };
+            let Ok(composed) = et_macos::annotate::compose(&frame, selection, display.scale, &[])
+            else {
+                return false;
+            };
+            let (shadowed, pad) = et_macos::annotate::with_window_shadow(&composed, display.scale);
+            if shadowed.width <= composed.width || shadowed.height <= composed.height || pad == 0 {
+                return false;
+            }
+            let Ok(png) =
+                et_macos::screen::encode_png(&shadowed.rgba, shadowed.width, shadowed.height)
+            else {
+                return false;
+            };
+            let path = std::env::temp_dir().join("easytranslate-shadow-test.png");
+            if std::fs::write(&path, &png).is_err() {
+                return false;
+            }
+            println!(
+                "INFO shadow — {}×{} → {}×{} (pad {}px) / {} 字节 → {}",
+                composed.width,
+                composed.height,
+                shadowed.width,
+                shadowed.height,
+                pad,
+                png.len(),
+                path.display()
+            );
+            true
         }
         None => false,
     }

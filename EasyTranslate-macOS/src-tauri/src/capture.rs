@@ -38,6 +38,9 @@ pub struct FinishRequest {
     pub shapes: Vec<Shape>,
     #[serde(default)]
     pub scale_factor: f64,
+    /// 窗口截图时附带阴影与圆角
+    #[serde(default)]
+    pub shadow: bool,
 }
 
 struct Session {
@@ -463,12 +466,20 @@ pub async fn capture_finish(
 
     let frame = session.frame.clone();
     let shapes = request.shapes.clone();
-    let png = tauri::async_runtime::spawn_blocking(move || {
-        let composed = annotate::compose(&frame, selection, scale, &shapes)?;
-        screen::encode_png(&composed.rgba, composed.width, composed.height)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let shadow = request.shadow;
+    let (png, composed_width, composed_height, pad) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let composed = annotate::compose(&frame, selection, scale, &shapes)?;
+            let (composed, pad) = if shadow {
+                annotate::with_window_shadow(&composed, scale)
+            } else {
+                (composed, 0)
+            };
+            let png = screen::encode_png(&composed.rgba, composed.width, composed.height)?;
+            Ok::<_, String>((png, composed.width, composed.height, pad))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
 
     match request.action.as_str() {
         "copy" => {
@@ -507,7 +518,14 @@ pub async fn capture_finish(
         }
         "pin" => {
             let data_url = format!("data:image/png;base64,{}", B64.encode(&png));
-            create_pin_window(&app, &state, &session.display, &request.rect, &data_url)?;
+            let padding = pad as f64 / scale;
+            let pin_rect = RectDto {
+                x: request.rect.x - padding,
+                y: request.rect.y - padding,
+                w: composed_width as f64 / scale,
+                h: composed_height as f64 / scale,
+            };
+            create_pin_window(&app, &state, &session.display, &pin_rect, &data_url)?;
             Ok(json!({ "action": "pin", "ok": true }))
         }
         other => Err(format!("未知的截图动作：{other}")),

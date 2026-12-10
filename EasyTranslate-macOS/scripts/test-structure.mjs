@@ -114,6 +114,8 @@ test('截图覆盖层：OCR 入口与双层画布', () => {
   const commands = read('src-tauri/src/capture.rs');
   assert.ok(commands.includes('et_macos::ocr::recognize_text'), '未接入 Vision OCR');
   assert.ok(read('src-tauri/crates/et-macos/src/ocr.rs').includes('VNRecognizeTextRequest'));
+  assert.ok(commands.includes('with_window_shadow'), '未接入窗口阴影');
+  assert.ok(capture.includes('fromWindow'), '未区分窗口/框选');
 });
 
 test('弹窗结构与拖动/标签改造已落地', () => {

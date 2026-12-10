@@ -40,6 +40,7 @@ function freshState() {
     windows: [{ x: 0, y: 0, w: innerWidth, h: innerHeight }],
     hover: null,
     sel: null,
+    fromWindow: false,
     drag: null,
     tool: null,
     color: COLORS[0],
@@ -482,6 +483,7 @@ window.addEventListener('mousedown', (event) => {
   if (S.phase === 'idle') {
     S.phase = 'dragging';
     S.drag = { kind: 'new', start: point, moved: false };
+    S.fromWindow = false;
     hint.textContent = '';
     return;
   }
@@ -510,6 +512,7 @@ window.addEventListener('mousedown', (event) => {
 function reselect(point) {
   commitText();
   S.shapes = [];
+  S.fromWindow = false;
   S.counter = 1;
   S.sel = null;
   S.tool = null;
@@ -588,8 +591,10 @@ window.addEventListener('mouseup', () => {
     S.drag = null;
     if (drag.moved && S.sel && S.sel.w >= 3 && S.sel.h >= 3) {
       // 手动框选完成
+      S.fromWindow = false;
     } else if (S.hover) {
       S.sel = { ...S.hover };
+      S.fromWindow = true;
     } else {
       S.sel = null;
       S.phase = 'idle';
@@ -728,7 +733,8 @@ async function act(name) {
     action: name,
     rect: { ...S.sel },
     shapes: serializeShapes(),
-    scaleFactor: S.k
+    scaleFactor: S.k,
+    shadow: S.fromWindow && (name === 'copy' || name === 'save' || name === 'pin')
   };
   document.body.classList.add('hidden-ui');
   ctx.clearRect(0, 0, S.W, S.H); // 立即让覆盖层消失，导出在 Rust 后台完成
