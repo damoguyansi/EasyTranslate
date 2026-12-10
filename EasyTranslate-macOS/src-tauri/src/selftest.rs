@@ -57,7 +57,18 @@ async fn live_dictionary() -> (bool, String) {
         .await
     {
         Ok(response) => response,
-        Err(error) => return (false, format!("网络错误：{error}")),
+        Err(_) => {
+            // 网络抖动重试一次
+            match crate::net::client()
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => return (false, format!("网络错误：{error}")),
+            }
+        }
     };
     if !response.status().is_success() {
         return (false, format!("HTTP {}", response.status()));
@@ -83,6 +94,7 @@ fn capture_test() -> bool {
         println!("FAIL capture — 没有可用显示器");
         return false;
     };
+    let started = std::time::Instant::now();
     let frame = match et_macos::screen::capture_display(display) {
         Ok(frame) => frame,
         Err(error) => {
@@ -90,6 +102,11 @@ fn capture_test() -> bool {
             return false;
         }
     };
+    let capture_ms = started.elapsed().as_millis();
+    println!(
+        "INFO capture backend — {} ms / {}×{}",
+        capture_ms, frame.width, frame.height
+    );
     let width = (frame.width as f64 / frame.scale).min(640.0);
     let height = (frame.height as f64 / frame.scale).min(400.0);
     let selection = et_macos::annotate::Selection {

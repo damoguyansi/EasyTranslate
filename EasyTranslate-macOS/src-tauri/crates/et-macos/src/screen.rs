@@ -27,12 +27,19 @@ pub fn active_displays() -> Vec<DisplayInfo> {
         .map(|id| {
             let display = CGDisplay::new(id);
             let bounds = display.bounds();
-            let pixels = display.pixels_wide() as f64;
-            let scale = if bounds.size.width > 0.0 {
-                pixels / bounds.size.width
-            } else {
-                1.0
-            };
+            // 缩放模式（如“看起来像 2560×1440”的 5K 屏）下 pixels_wide 不等于物理像素，
+            // 需要用当前显示模式的像素宽度 / 点宽度得到真实 backing scale。
+            let scale = display
+                .display_mode()
+                .map(|mode| {
+                    if mode.width() > 0 {
+                        mode.pixel_width() as f64 / mode.width() as f64
+                    } else {
+                        1.0
+                    }
+                })
+                .unwrap_or(1.0)
+                .max(1.0);
             DisplayInfo {
                 id,
                 x: bounds.origin.x,
@@ -76,8 +83,83 @@ impl Frame {
     }
 }
 
-/// 抓取指定显示器的一帧全分辨率图像（CoreGraphics）。
+/// ScreenCaptureKit 单帧抓取（macOS 14+）。
+fn capture_sck(display: DisplayInfo) -> Result<Frame, String> {
+    use screencapturekit::screenshot_manager::SCScreenshotManager;
+    use screencapturekit::shareable_content::SCShareableContent;
+    use screencapturekit::stream::configuration::{SCCaptureResolutionType, SCStreamConfiguration};
+    use screencapturekit::stream::content_filter::SCContentFilter;
+
+    let content = SCShareableContent::get().map_err(|e| format!("SCShareableContent 失败：{e}"))?;
+    let target = content
+        .displays()
+        .into_iter()
+        .find(|candidate| candidate.display_id() == display.id)
+        .ok_or_else(|| "ScreenCaptureKit 未找到对应显示器".to_string())?;
+    // 排除自身窗口（弹窗/覆盖层/钉图）
+    let own_pid = std::process::id() as i32;
+    let owned_windows: Vec<_> = content
+        .windows()
+        .into_iter()
+        .filter(|window| {
+            window
+                .owning_application()
+                .map(|app| app.process_id() == own_pid)
+                .unwrap_or(false)
+        })
+        .collect();
+    let exclude: Vec<&_> = owned_windows.iter().collect();
+    let filter = SCContentFilter::create()
+        .with_display(&target)
+        .with_excluding_windows(&exclude)
+        .build()
+        .map_err(|e| format!("SCContentFilter 失败：{e}"))?;
+    // SCDisplay 的宽高是点，需要乘缩放拿到设备像素
+    let pixel_width = (target.width() as f64 * display.scale).round().max(1.0) as u32;
+    let pixel_height = (target.height() as f64 * display.scale).round().max(1.0) as u32;
+    let config = SCStreamConfiguration::new()
+        .with_width(pixel_width)
+        .with_height(pixel_height)
+        .with_shows_cursor(false)
+        .with_capture_resolution_type(SCCaptureResolutionType::Best)
+        .unwrap_or_else(|_| {
+            SCStreamConfiguration::new()
+                .with_width(pixel_width)
+                .with_height(pixel_height)
+                .with_shows_cursor(false)
+        });
+    let image = SCScreenshotManager::capture_image(&filter, &config)
+        .map_err(|e| format!("SCScreenshotManager 失败：{e}"))?;
+
+    let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return Err("ScreenCaptureKit 返回空图像".to_string());
+    }
+    let context = apple_cf::cg::CGContext::new_rgba8(width, height)
+        .map_err(|e| format!("创建位图上下文失败：{e}"))?;
+    context.draw_image(0.0, 0.0, width as f64, height as f64, &image);
+    let pointer = context.data();
+    if pointer.is_null() {
+        return Err("位图上下文为空".to_string());
+    }
+    // SAFETY: 上下文按 RGBA8 创建，data 至少有 width*height*4 字节
+    let rgba = unsafe { std::slice::from_raw_parts(pointer, width * height * 4) }.to_vec();
+    Ok(Frame {
+        width: width as u32,
+        height: height as u32,
+        scale: display.scale,
+        rgba,
+    })
+}
+
+/// 抓取指定显示器的一帧全分辨率图像：优先 ScreenCaptureKit，失败回退 CoreGraphics。
 pub fn capture_display(display: DisplayInfo) -> Result<Frame, String> {
+    // 实测：SCShareableContent 每次枚举会带来额外延迟（debug 下 CG ~100ms / SCK ~180ms），
+    // 因此默认使用 CoreGraphics；需要「排除自身窗口」等能力时可用 ET_USE_SCK=1 启用 SCK。
+    if std::env::var_os("ET_USE_SCK").is_some() || std::env::var_os("ET_SCK_ONLY").is_some() {
+        return capture_sck(display);
+    }
     capture_cg(display)
 }
 

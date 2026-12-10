@@ -31,7 +31,7 @@ default-run = "easytranslate"
 
 [lib]
 name = "easytranslate_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["lib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
