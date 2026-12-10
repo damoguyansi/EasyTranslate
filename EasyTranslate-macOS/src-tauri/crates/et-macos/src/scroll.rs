@@ -113,6 +113,63 @@ pub fn find_shift(acc: &Rgba, next: &Rgba) -> Option<usize> {
     Some(shift)
 }
 
+/// 在 `expected` 附近搜索位移（给定时缩小范围，降低重复内容误判）。
+pub fn find_shift_near(acc: &Rgba, next: &Rgba, expected: usize) -> Option<usize> {
+    let height = next.height as usize;
+    if acc.width != next.width || height < 96 {
+        return None;
+    }
+    let margin = (expected / 3).max(48);
+    let lo = expected.saturating_sub(margin).max(6);
+    let hi = (expected + margin).min(height.saturating_sub(16));
+    if lo >= hi {
+        return None;
+    }
+    let x_step = (acc.width as usize / 80).max(1);
+    let row_step = (height / 48).max(1);
+    let mut best: Option<(usize, f64)> = None;
+    let mut second = f64::MAX;
+    for shift in lo..=hi {
+        let mut sum = 0f64;
+        let mut count = 0usize;
+        let mut y = shift;
+        while y < height {
+            let mut x = 0usize;
+            while x < acc.width as usize {
+                let a = (y * acc.width as usize + x) * 4;
+                let b = ((y - shift) * next.width as usize + x) * 4;
+                sum += (acc.data[a] as f64 - next.data[b] as f64).abs()
+                    + (acc.data[a + 1] as f64 - next.data[b + 1] as f64).abs()
+                    + (acc.data[a + 2] as f64 - next.data[b + 2] as f64).abs();
+                count += 1;
+                x += x_step;
+            }
+            y += row_step;
+        }
+        if count == 0 {
+            continue;
+        }
+        let score = sum / (count as f64 * 3.0);
+        match best {
+            None => best = Some((shift, score)),
+            Some((_, best_score)) if score < best_score => {
+                second = best_score;
+                best = Some((shift, score));
+            }
+            Some(_) => {
+                if score < second {
+                    second = score;
+                }
+            }
+        }
+    }
+    let (shift, score) = best?;
+    if score > 10.0 || (second - score < 1.5 && score > 3.0) {
+        return None;
+    }
+    Some(shift)
+}
+
 /// 把 `next` 底部新出现的 `shift` 行追加到 `acc`。
 pub fn append(acc: &mut Rgba, next: &Rgba, shift: usize) {
     if shift == 0 || shift > next.height as usize {

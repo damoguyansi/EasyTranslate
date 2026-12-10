@@ -13,6 +13,7 @@ pub mod pin;
 pub mod qr;
 pub mod screen;
 pub mod scroll;
+pub mod scroll_tap;
 pub mod selection;
 pub mod speech;
 pub mod windows;

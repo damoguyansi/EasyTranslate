@@ -209,6 +209,7 @@ pub fn run_blocking() -> ! {
         .unwrap_or(false),
         "JSONPath 查询",
     );
+    ok &= check("scroll-tap", scroll_tap_test(), "滚动事件监听");
     ok &= check("ocr", capture_test_ocr(), "Vision OCR 识别");
     ok &= check("window-shadow", capture_test_shadow(), "窗口阴影渲染");
     ok &= check(
@@ -376,4 +377,19 @@ fn capture_test_shadow() -> bool {
         }
         None => false,
     }
+}
+
+fn scroll_tap_test() -> bool {
+    let Ok(monitor) = et_macos::scroll_tap::ScrollMonitor::start() else {
+        println!("INFO scroll-tap — 无法启动（权限不足）");
+        return false;
+    };
+    for _ in 0..3 {
+        et_macos::scroll::post_scroll_pixels(120);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let delta = monitor.take_delta();
+    println!("INFO scroll-tap — delta={delta}");
+    delta != 0
 }

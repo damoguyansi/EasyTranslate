@@ -117,6 +117,7 @@ test('截图覆盖层：OCR 入口与双层画布', () => {
   assert.ok(commands.includes('with_window_shadow'), '未接入窗口阴影');
   assert.ok(commands.includes('et_macos::pin::show'), '未接入原生钉图');
   assert.ok(commands.includes('ET_WEBVIEW_PIN'), '缺少 WebView 钉图回退开关');
+  assert.ok(read('src-tauri/crates/et-macos/src/scroll_tap.rs').includes('ScrollMonitor'), '缺少滚动事件监听');
   assert.ok(read('src-tauri/crates/et-macos/src/pin.rs').includes('PinView'), '缺少原生钉图视图');
   assert.ok(capture.includes('fromWindow'), '未区分窗口/框选');
 });

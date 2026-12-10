@@ -629,7 +629,7 @@ fn create_pin_window_webview(
     Ok(())
 }
 
-/// 滚动截图（暂未接入 UI：需要事件级滚动校准，见 docs/architecture.md）。
+/// 滚动截图：手动滚动 + 事件级增量校准 + 自动拼接（暂不暴露 UI，待真机校准）。
 #[allow(dead_code)]
 pub async fn capture_scroll(
     app: AppHandle,
@@ -671,8 +671,10 @@ pub async fn capture_scroll(
         .status();
     std::thread::sleep(std::time::Duration::from_millis(200));
 
+    let monitor = et_macos::scroll_tap::ScrollMonitor::start().ok();
     let result = tauri::async_runtime::spawn_blocking(
         move || -> Result<(et_macos::scroll::Rgba, usize), String> {
+            let monitor = monitor;
             let first_frame = et_macos::screen::capture_display(display)?;
             let mut accumulated = et_macos::scroll::crop(&first_frame, selection);
             let mut segments = 1usize;
@@ -715,8 +717,18 @@ pub async fn capture_scroll(
                     }
                 }
                 last_tile = Some(tile.clone());
-                if let Some(shift) = et_macos::scroll::find_shift(&accumulated, &tile) {
-                    tracing::info!(shift, "scroll shift");
+                let delta = monitor
+                    .as_ref()
+                    .map(|monitor| monitor.take_delta())
+                    .unwrap_or(0);
+                let expected = (delta.unsigned_abs() as f64 * scale).round() as usize;
+                let shift = if expected > 8 {
+                    et_macos::scroll::find_shift_near(&accumulated, &tile, expected)
+                } else {
+                    et_macos::scroll::find_shift(&accumulated, &tile)
+                };
+                if let Some(shift) = shift {
+                    tracing::info!(shift, expected, "scroll shift");
                     if shift >= 8 {
                         et_macos::scroll::append(&mut accumulated, &tile, shift);
                         segments += 1;
@@ -726,6 +738,10 @@ pub async fn capture_scroll(
                         }
                     }
                 } else if segments > 1
+                    && monitor
+                        .as_ref()
+                        .map(|monitor| monitor.idle_ms() > 1200)
+                        .unwrap_or(true)
                     && last_change.elapsed() > std::time::Duration::from_millis(1500)
                 {
                     break;
