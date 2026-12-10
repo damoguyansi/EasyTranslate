@@ -105,6 +105,17 @@ test('版本号三处一致', () => {
   assert.match(cargo, /version = "4\.0\.0"/);
 });
 
+test('截图覆盖层：OCR 入口与双层画布', () => {
+  const html = read('src/capture/index.html');
+  assert.ok(html.includes('data-act="text"'), '缺少 OCR 按钮');
+  assert.ok(html.includes('id="fx"'), '缺少动态层画布');
+  const capture = read('src/capture/capture.js');
+  assert.ok(capture.includes('paintStage'), '缺少静态层绘制');
+  const commands = read('src-tauri/src/capture.rs');
+  assert.ok(commands.includes('et_macos::ocr::recognize_text'), '未接入 Vision OCR');
+  assert.ok(read('src-tauri/crates/et-macos/src/ocr.rs').includes('VNRecognizeTextRequest'));
+});
+
 test('弹窗结构与拖动/标签改造已落地', () => {
   const html = read('src/popup/index.html');
   assert.ok(html.includes('class="titlebar" data-drag-surface'));

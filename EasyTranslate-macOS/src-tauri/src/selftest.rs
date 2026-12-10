@@ -209,6 +209,7 @@ pub fn run_blocking() -> ! {
         .unwrap_or(false),
         "JSONPath 查询",
     );
+    ok &= check("ocr", capture_test_ocr(), "Vision OCR 识别");
     ok &= check(
         "json-jq",
         et_core::json::run_query(
@@ -292,4 +293,41 @@ pub fn run_blocking() -> ! {
 
     println!("{}", if ok { "SELFTEST OK" } else { "SELFTEST FAILED" });
     std::process::exit(if ok { 0 } else { 1 });
+}
+
+fn capture_test_ocr() -> bool {
+    match et_macos::screen::active_displays().into_iter().next() {
+        Some(display) => {
+            let Ok(frame) = et_macos::screen::capture_display(display) else {
+                return false;
+            };
+            let selection = et_macos::annotate::Selection {
+                x: 0.0,
+                y: 0.0,
+                w: 900.0,
+                h: 240.0,
+            };
+            let Ok(composed) = et_macos::annotate::compose(&frame, selection, display.scale, &[])
+            else {
+                return false;
+            };
+            let Ok(png) =
+                et_macos::screen::encode_png(&composed.rgba, composed.width, composed.height)
+            else {
+                return false;
+            };
+            match et_macos::ocr::recognize_text(&png, &["zh-Hans", "en-US"]) {
+                Ok(text) => {
+                    let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+                    println!("INFO ocr — {lines} 行");
+                    true
+                }
+                Err(error) => {
+                    println!("INFO ocr — 失败：{error}");
+                    false
+                }
+            }
+        }
+        None => false,
+    }
 }

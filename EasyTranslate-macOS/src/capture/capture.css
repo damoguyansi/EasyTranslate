@@ -1,8 +1,9 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; cursor: crosshair; user-select: none; }
 body { font: 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; }
-#stage { position: fixed; inset: 0; display: block; }
-body.hidden-ui > *:not(#stage) { display: none !important; }
+#stage, #fx { position: fixed; inset: 0; display: block; pointer-events: none; }
+body.hidden-ui > *:not(#stage):not(#fx) { display: none !important; }
+body.hidden-ui #stage, body.hidden-ui #fx { display: none !important; }
 
 .size {
   position: fixed; display: none; padding: 2px 7px; border-radius: 5px; pointer-events: none;

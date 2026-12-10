@@ -6,7 +6,9 @@ import { clamp, normRect, hitHandle, moveRect, resizeRect, pickWindow, HANDLES }
 hydrateIcons();
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
+const fx = $('fx');
 const ctx = stage.getContext('2d');
+const fxc = fx.getContext('2d');
 const toolbar = $('toolbar');
 const props = $('props');
 const sizeEl = $('size');
@@ -92,7 +94,12 @@ async function openSession(msg) {
   stage.height = Math.round(S.H * dpr);
   stage.style.width = `${S.W}px`;
   stage.style.height = `${S.H}px`;
+  fx.width = stage.width;
+  fx.height = stage.height;
+  fx.style.width = `${S.W}px`;
+  fx.style.height = `${S.H}px`;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fxc.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   hint.textContent = S.mode === 'qr' ? '框选二维码区域，自动识别' : '单击选择窗口 · 拖动框选区域 · Esc 退出';
   document.body.classList.remove('hidden-ui');
@@ -114,6 +121,7 @@ async function openSession(msg) {
     api.invoke('capture:log', `preview failed: ${error?.message || error}`).catch(() => {});
   }
 
+  paintStage();
   draw();
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
@@ -126,6 +134,7 @@ function reset() {
   closePreview();
   S = freshState();
   stage.getContext('2d').clearRect(0, 0, stage.width, stage.height);
+  fx.getContext('2d').clearRect(0, 0, fx.width, fx.height);
   toolbar.classList.remove('show');
   props.classList.remove('show');
   sizeEl.style.display = 'none';
@@ -143,17 +152,23 @@ function closePreview() {
 }
 
 /* ================= 绘制 ================= */
+// 静态层：预览图 + 暗色蒙层，只在会话开始/预览更新时绘制一次
+function paintStage() {
+  if (!preview) return;
+  ctx.clearRect(0, 0, S.W, S.H);
+  ctx.drawImage(preview, 0, 0, S.W, S.H);
+  ctx.fillStyle = 'rgba(0,0,0,0.42)';
+  ctx.fillRect(0, 0, S.W, S.H);
+}
+
 function schedule() {
   if (!raf) raf = requestAnimationFrame(() => ((raf = 0), draw()));
 }
 
 function draw() {
   const { W, H } = S;
-  ctx.clearRect(0, 0, W, H);
+  fxc.clearRect(0, 0, W, H);
   if (!preview) return;
-  ctx.drawImage(preview, 0, 0, W, H);
-  ctx.fillStyle = 'rgba(0,0,0,0.42)';
-  ctx.fillRect(0, 0, W, H);
 
   const box = S.sel || (S.phase === 'idle' ? S.hover : null);
   if (!box) {
@@ -166,29 +181,29 @@ function draw() {
     const sy = (box.y / H) * previewCanvas.height;
     const sw = (box.w / W) * previewCanvas.width;
     const sh = (box.h / H) * previewCanvas.height;
-    ctx.drawImage(previewCanvas, sx, sy, sw, sh, box.x, box.y, box.w, box.h);
+    fxc.drawImage(previewCanvas, sx, sy, sw, sh, box.x, box.y, box.w, box.h);
   }
   if (S.sel) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(box.x, box.y, box.w, box.h);
-    ctx.clip();
+    fxc.save();
+    fxc.beginPath();
+    fxc.rect(box.x, box.y, box.w, box.h);
+    fxc.clip();
     for (const shape of S.shapes) drawShape(ctx, shape, 1, 0, 0);
     if (S.cur) drawShape(ctx, S.cur, 1, 0, 0);
-    ctx.restore();
+    fxc.restore();
   }
-  ctx.lineWidth = S.sel ? 1 : 2.5;
-  ctx.strokeStyle = '#0a84ff';
-  ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+  fxc.lineWidth = S.sel ? 1 : 2.5;
+  fxc.strokeStyle = '#0a84ff';
+  fxc.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
   if (S.sel && S.phase === 'ready' && !S.tool) {
     for (const handle of HANDLES(S.sel)) {
-      ctx.beginPath();
-      ctx.arc(handle.x, handle.y, 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#fff';
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = '#0a84ff';
-      ctx.stroke();
+      fxc.beginPath();
+      fxc.arc(handle.x, handle.y, 3.5, 0, Math.PI * 2);
+      fxc.fillStyle = '#fff';
+      fxc.fill();
+      fxc.lineWidth = 1.5;
+      fxc.strokeStyle = '#0a84ff';
+      fxc.stroke();
     }
   }
   sizeEl.style.display = 'block';
@@ -689,19 +704,19 @@ async function act(name) {
   if (name === 'cancel') return api.invoke('capture:cancel').catch(() => {});
   if (!S.sel) return;
   commitText();
-  if (name === 'qr') {
+  if (name === 'qr' || name === 'text') {
     document.body.classList.add('hidden-ui');
     ctx.clearRect(0, 0, S.W, S.H);
     try {
       const result = await api.invoke('capture:finish', {
-        action: 'qr',
+        action: name,
         rect: { ...S.sel },
         shapes: [],
         scaleFactor: S.k
       });
       if (result && result.ok === false) {
         document.body.classList.remove('hidden-ui');
-        flash(result.message || '未识别到二维码');
+        flash(result.message || (name === 'qr' ? '未识别到二维码' : '没有识别到文字'));
         if (S.mode === 'qr') reselect();
       }
     } catch {

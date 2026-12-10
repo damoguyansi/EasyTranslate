@@ -435,6 +435,32 @@ pub async fn capture_finish(
         w: request.rect.w,
         h: request.rect.h,
     };
+    // 文字识别：不叠加标注（避免马赛克/文字遮挡原图内容）
+    if request.action == "text" {
+        let frame = session.frame.clone();
+        let text = tauri::async_runtime::spawn_blocking(move || {
+            let composed = annotate::compose(&frame, selection, scale, &[])?;
+            let png = screen::encode_png(&composed.rgba, composed.width, composed.height)?;
+            et_macos::ocr::recognize_text(&png, &["zh-Hans", "en-US"])
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("没有识别到文字".to_string());
+        }
+        let copied = et_macos::pasteboard::write_text(trimmed);
+        let lines = trimmed.lines().count();
+        let message = format!(
+            "已识别 {lines} 行文字{}",
+            if copied { "，已复制" } else { "" }
+        );
+        if let Some(popup) = app.get_webview_window("popup") {
+            let _ = popup.emit("capture:done", json!({ "message": message }));
+        }
+        return Ok(json!({ "action": "text", "ok": true, "text": trimmed, "lines": lines }));
+    }
+
     let frame = session.frame.clone();
     let shapes = request.shapes.clone();
     let png = tauri::async_runtime::spawn_blocking(move || {
