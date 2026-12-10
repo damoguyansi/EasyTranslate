@@ -2,13 +2,14 @@
 
 ## Project Structure & Module Organization
 
-EasyTranslate has two deliverables:
+EasyTranslate has three deliverables:
 
 - `EasyTranslate-chrome/`: Chrome/Edge Manifest V3 extension built with Vite and `@crxjs/vite-plugin`.
-- `EasyTranslate-macOS/`: Electron menu-bar app using Vite and `electron-builder`.
-- `assets/logo/`: shared brand source assets used by both targets.
+- `EasyTranslate-macOS/`: **primary** macOS menu-bar app on Rust + Tauri 2 (v4.x), built with Vite + `tauri build`.
+- `EasyTranslate-macOS-electron/`: archived Electron menu-bar app (v3.0.1). **Frozen**; only security fixes.
+- `assets/logo/`: shared brand source assets used by all targets.
 
-In both app folders, source files live under `src/`. Browser-extension helpers are in `EasyTranslate-chrome/src/lib/`; Electron main-process code is in `EasyTranslate-macOS/electron/`; packaging resources are in `EasyTranslate-macOS/resources/`; tests are in `EasyTranslate-macOS/scripts/`. Treat `dist/`, `node_modules/`, local `docs/`, and release archives such as `EasyTranslate-chrome-v*.zip` as generated artifacts unless a release task requires them.
+In the app folders, source files live under `src/`. Browser-extension helpers are in `EasyTranslate-chrome/src/lib/`; the Tauri backend is in `EasyTranslate-macOS/src-tauri/src/` with reusable pure-Rust logic in `src-tauri/crates/et-core/` and macOS FFI in `src-tauri/crates/et-macos/`; Electron main-process code lives in `EasyTranslate-macOS-electron/electron/`; packaging resources live under each project's `resources/` (Tauri also uses `src-tauri/resources/` and `src-tauri/icons/`); tests live in `scripts/` (`node:test` for contract/structure checks, `cargo test` for Rust). Treat `dist/`, `node_modules/`, `src-tauri/target/`, local `docs/`, and release archives such as `EasyTranslate-chrome-v*.zip` as generated artifacts unless a release task requires them.
 
 ## Build, Test, and Development Commands
 
@@ -21,10 +22,16 @@ npm run build     # build extension output into dist/
 npm run preview   # preview built UI
 
 cd EasyTranslate-macOS && npm install
-npm run dev       # start Vite, then Electron against localhost:5173
-npm run build     # build renderer assets
-npm run dist      # package a universal macOS app/dmg
-npm test          # run Node test suite in scripts/
+npm run dev          # vite + tauri dev (Rust backend rebuilt on demand)
+npm run build:web    # build renderer assets only
+npm test             # Node contract/structure tests
+npm run test:rust    # cargo test --workspace
+npm run build:release # release binary
+npm run perf         # cold start / popup latency / RSS sampling
+APPLE_SIGNING_IDENTITY=<cert-sha1> npx tauri build --target universal-apple-darwin
+
+cd EasyTranslate-macOS-electron && npm install   # archived Electron app, v3.0.1
+npm run dev / npm run dist / npm test
 ```
 
 ## Coding Style & Naming Conventions
@@ -33,7 +40,7 @@ Use modern JavaScript ES modules. Follow the existing style: 2-space indentation
 
 ## Testing Guidelines
 
-The macOS package uses Node’s built-in `node:test` with `node:assert/strict`. Add tests as `scripts/test-*.mjs` for scaffold, IPC, preload, resource, and build checks. Run `npm test` in `EasyTranslate-macOS/` before changing Electron behavior, shortcuts, IPC channels, resources, or packaging. The Chrome package has no dedicated test command; verify with `npm run build` and manual extension loading via `chrome://extensions`.
+The macOS package (Tauri) uses `cargo test --workspace` for Rust logic (et-core, et-macos, app command helpers) and Node’s `node:test` with `node:assert/strict` for contract/structure checks (`scripts/test-*.mjs`). Run `npm test` and `npm run test:rust` before changing commands, events, capabilities, windows, packaging, or the JSON engine. `npm run fmt` / `npm run clippy` must stay clean. The archived Electron package keeps its own `npm test`. The Chrome package has no dedicated test command; verify with `npm run build` and manual extension loading via `chrome://extensions`.
 
 ## Commit & Pull Request Guidelines
 

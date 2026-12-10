@@ -1,0 +1,204 @@
+/* 顶部标题栏 + 标签栏（v4 重做）
+   结构：40px 标题栏（拖动区 + 品牌 + 动作）+ 44px 标签栏（玻璃滑块 pill）
+   动效只用 transform / opacity，尺寸在切换前一次性缓存，避免布局抖动。 */
+
+.app {
+  container-type: inline-size;
+}
+
+/* ---------- 标题栏：唯一的拖动热区之一 ---------- */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px 0 12px;
+  flex: none;
+  border-bottom: 0.5px solid var(--line);
+  cursor: default;
+}
+
+.titlebar .brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+.titlebar .brand img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  flex: none;
+}
+
+.titlebar .brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: auto;
+}
+
+/* ---------- 标签栏 ---------- */
+.tabbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 44px;
+  margin: 6px 8px 2px;
+  padding: 3px;
+  flex: none;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface-solid) 52%, transparent);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+body.no-vibrancy .tabbar {
+  background: var(--surface-solid);
+}
+
+.tab-ind {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  width: 0;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 24%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  transition:
+    transform 0.26s var(--ease),
+    width 0.26s var(--ease),
+    opacity 0.18s;
+  pointer-events: none;
+}
+
+.tab-ind.instant {
+  transition: none;
+}
+
+.tabbar.none .tab-ind {
+  opacity: 0;
+}
+
+.tabbar button {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 38px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    color 0.18s,
+    background 0.18s,
+    transform 0.08s;
+}
+
+.tabbar button svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  stroke-width: 1.9;
+}
+
+.tabbar button:hover:not(.on) {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.tabbar button.on {
+  color: var(--accent);
+}
+
+.tabbar button.on svg {
+  stroke-width: 2.1;
+}
+
+.tabbar button:active {
+  transform: scale(0.97);
+}
+
+.tabbar button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---------- 窄窗自适应：先隐藏文字，再压缩内边距 ---------- */
+@container (max-width: 400px) {
+  .tabbar button .label {
+    display: none;
+  }
+
+  .titlebar .brand span {
+    display: none;
+  }
+}
+
+@container (max-width: 340px) {
+  .tabbar {
+    margin: 6px 6px 2px;
+    gap: 2px;
+  }
+
+  .tabbar button {
+    height: 36px;
+  }
+
+  .titlebar #captureBtn {
+    display: none;
+  }
+}
+
+/* ---------- 拖动状态 ---------- */
+html.dragging,
+html.dragging body {
+  cursor: grabbing !important;
+}
+
+html.dragging * {
+  user-select: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-ind {
+    transition-duration: 0s;
+  }
+
+  .tabbar button:active {
+    transform: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .tabbar {
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+
+  .tab-ind {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+}

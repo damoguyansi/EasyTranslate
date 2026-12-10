@@ -2,13 +2,10 @@
 import { api } from '../ui/api.js';
 import { $, $$, debounce, toast, copyText } from '../ui/dom.js';
 import { hydrateIcons } from '../ui/icons.js';
-import {
-  parseSmart, formatJson, minifyJson, escapeJsonString, unescapeJsonString, sortKeysDeep,
-  textStats, formatBytes, SAMPLE_JSON
-} from '../core/json.js';
-import { unicodeEscape, unicodeUnescape, base64Encode, base64Decode, urlEncode, urlDecode, htmlEscape, htmlUnescape } from '../core/codec.js';
+import { formatBytes, SAMPLE_JSON } from '../core/json.js';
 import { createEditor } from './editor.js';
 import { createTree } from './tree.js';
+import { createJsonTools } from './json-tools.js';
 
 hydrateIcons();
 if (api.mock || api.platform !== 'darwin') document.body.classList.add('no-vibrancy');
@@ -53,83 +50,151 @@ function setState(kind, text) {
   stateEl.title = text;
 }
 
-const refresh = debounce(() => {
+const MODE_LABEL = { json: '有效 JSON', jsonc: '有效 JSONC', json5: '有效 JSON5', jsonl: '有效 JSONL' };
+let refreshSeq = 0;
+
+const refresh = debounce(async () => {
   const text = editor.value;
-  const s = textStats(text);
-  $('#stats').textContent = s.chars ? `${s.chars.toLocaleString()} 字符 · ${s.lines.toLocaleString()} 行 · ${formatBytes(s.bytes)}` : '';
+  const seq = ++refreshSeq;
   lastError = null;
   if (!text.trim()) {
+    $('#stats').textContent = '';
     setState('', '');
     tree.showEmpty();
     return;
   }
-  const r = parseSmart(text);
-  if (r.ok) {
-    setState('ok', r.unwrapped ? `有效 JSON（含 ${r.unwrapped} 层转义）` : '有效 JSON');
-    tree.render(r.value);
-    const q = $('#treeSearch').value;
-    if (q) updateSearch();
-  } else {
-    lastError = r.error;
-    const where = r.error.line ? `第 ${r.error.line} 行 ${r.error.column} 列：` : '';
-    setState('err', where + r.error.message);
-    tree.showError(where + r.error.message);
+  try {
+    const [parsed, stats] = await Promise.all([
+      api.invoke('json:parse', text),
+      api.invoke('json:stats', text)
+    ]);
+    if (seq !== refreshSeq) return;
+    if (stats?.chars) {
+      $('#stats').textContent = `${stats.chars.toLocaleString()} 字符 · ${stats.lines.toLocaleString()} 行 · ${formatBytes(stats.bytes)}`;
+    }
+    if (parsed?.ok) {
+      setState('ok', MODE_LABEL[parsed.mode] || '有效 JSON');
+      tree.render(parsed.value);
+      const query = $('#treeSearch').value;
+      if (query) updateSearch();
+    } else {
+      lastError = parsed?.error || null;
+      const where = lastError?.line ? `第 ${lastError.line} 行 ${lastError.column} 列：` : '';
+      const message = `${where}${lastError?.message || '无法解析'}`;
+      setState('err', message);
+      tree.showError(message);
+    }
+  } catch (error) {
+    if (seq !== refreshSeq) return;
+    const message = String(error.message || error);
+    setState('err', message);
+    tree.showError(message);
   }
 }, 200);
 
 const saveDraft = debounce(() => api.invoke('draft:set', 'workspace-json', editor.value), 800);
 
-function apply(fn) {
+const jsonTools = createJsonTools({
+  getText: () => editor.value,
+  replaceText: (text) => editor.setValue(text)
+});
+
+async function applyAsync(transform) {
+  const text = editor.value;
+  if (!text.trim()) {
+    toast('请先输入内容', 'error');
+    return;
+  }
+  try {
+    const output = await transform(text);
+    if (output != null) editor.setValue(output);
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+}
+
+async function applyToSelection(transform) {
+  const selection = editor.selection();
+  try {
+    if (selection) {
+      const output = await transform(selection.text);
+      if (output != null) editor.replaceRange(selection.from, selection.to, output);
+    } else {
+      await applyAsync(transform);
+    }
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+}
+
+async function doFormat() {
   const text = editor.value;
   if (!text.trim()) return toast('请先输入内容', 'error');
   try {
-    const out = fn(text);
-    if (out == null) return;
-    editor.setValue(out);
-  } catch (e) {
-    toast(e.message || String(e), 'error');
+    const result = await api.invoke('json:format', text, indent, false);
+    if (!result?.text) return toast(result?.error?.message || '格式化失败', 'error');
+    editor.setValue(result.text);
+    if (result.loose) toast('不是标准 JSON，已按结构排版');
+    else if (result.unwrapped) toast(`已自动去除 ${result.unwrapped} 层转义`);
+  } catch (error) {
+    toast(error.message || String(error), 'error');
   }
+  return undefined;
 }
 
-function applyToSelection(fn) {
-  const sel = editor.selection();
+async function doMinify() {
+  const text = editor.value;
+  if (!text.trim()) return toast('请先输入内容', 'error');
   try {
-    if (sel) editor.replaceRange(sel.from, sel.to, fn(sel.text));
-    else apply(fn);
-  } catch (e) {
-    toast(e.message || String(e), 'error');
+    const result = await api.invoke('json:minify', text);
+    if (result?.ok) editor.setValue(result.text);
+    else toast(result?.error?.message || '压缩失败', 'error');
+  } catch (error) {
+    toast(error.message || String(error), 'error');
   }
+  return undefined;
 }
 
-function doFormat() {
-  apply((t) => {
-    const r = formatJson(t, { indent });
-    if (!r.ok) throw new Error(r.error.message);
-    if (r.loose) toast('不是标准 JSON，已按结构排版');
-    return r.text;
-  });
-}
-function doMinify() {
-  apply((t) => {
-    const r = minifyJson(t);
-    if (!r.ok) throw new Error(r.error.message);
-    return r.text;
-  });
+async function doSort() {
+  const text = editor.value;
+  if (!text.trim()) return toast('请先输入内容', 'error');
+  try {
+    const result = await api.invoke('json:format', text, indent, true);
+    if (!result?.text) return toast(result?.error?.message || '排序失败', 'error');
+    editor.setValue(result.text);
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+  return undefined;
 }
 
 $('#fmt').addEventListener('click', doFormat);
 $('#min').addEventListener('click', doMinify);
-$('#sort').addEventListener('click', () =>
-  apply((t) => {
-    const r = parseSmart(t);
-    if (!r.ok) throw new Error(r.error.message);
-    return JSON.stringify(sortKeysDeep(r.value), null, indent === 'tab' ? '\t' : Number(indent));
+$('#sort').addEventListener('click', doSort);
+$('#esc').addEventListener('click', () =>
+  applyToSelection(async (text) => api.invoke('json:escape', text))
+);
+$('#unesc').addEventListener('click', () =>
+  applyToSelection(async (text) => {
+    const result = await api.invoke('json:unescape', text);
+    if (!result?.ok) throw new Error(result?.error?.message || '去转义失败');
+    return result.text;
   })
 );
-$('#esc').addEventListener('click', () => applyToSelection(escapeJsonString));
-$('#unesc').addEventListener('click', () => applyToSelection(unescapeJsonString));
-$('#toU').addEventListener('click', () => applyToSelection(unicodeEscape));
-$('#fromU').addEventListener('click', () => applyToSelection(unicodeUnescape));
+$('#toU').addEventListener('click', () =>
+  applyToSelection(async (text) => {
+    const result = await api.invoke('codec:convert', 'unicode', 'encode', text, false);
+    if (!result?.ok) throw new Error(result?.error?.message || '转义失败');
+    return result.text;
+  })
+);
+$('#fromU').addEventListener('click', () =>
+  applyToSelection(async (text) => {
+    const result = await api.invoke('codec:convert', 'unicode', 'decode', text, false);
+    if (!result?.ok) throw new Error(result?.error?.message || '反转义失败');
+    return result.text;
+  })
+);
 $('#indent').addEventListener('change', (e) => {
   indent = e.target.value;
   editor.setIndent(indent);
@@ -217,25 +282,35 @@ $('#treeNext').addEventListener('click', () => showStep(tree.step(1)));
   });
 })();
 
-/* ================= 编码 ================= */
-const CODECS = {
-  base64: [(t) => base64Encode(t, { urlSafe: $('#cSafe').checked }), base64Decode],
-  url: [urlEncode, urlDecode],
-  unicode: [unicodeEscape, unicodeUnescape],
-  html: [htmlEscape, htmlUnescape]
-};
+/* ================= 编码（Rust） ================= */
 let cMode = 'base64';
 let cDir = 0;
-function convert() {
-  const t = $('#cIn').value;
+let convertSeq = 0;
+
+async function convert() {
+  const text = $('#cIn').value;
   const out = $('#cOut');
-  $('#cInStat').textContent = t ? `${t.length} 字符` : '';
+  const seq = ++convertSeq;
+  $('#cInStat').textContent = text ? `${text.length} 字符` : '';
   out.classList.remove('error');
-  if (!t) return (out.value = '');
+  if (!text) {
+    out.value = '';
+    return;
+  }
   try {
-    out.value = CODECS[cMode][cDir](t);
-  } catch (e) {
-    out.value = e.message;
+    const result = await api.invoke(
+      'codec:convert',
+      cMode,
+      cDir ? 'decode' : 'encode',
+      text,
+      $('#cSafe').checked
+    );
+    if (seq !== convertSeq) return;
+    if (!result?.ok) throw new Error(result?.error?.message || '转换失败');
+    out.value = result.text;
+  } catch (error) {
+    if (seq !== convertSeq) return;
+    out.value = error.message || String(error);
     out.classList.add('error');
   }
 }
@@ -287,18 +362,36 @@ document.addEventListener('keydown', (e) => {
 /* ================= 外部打开 ================= */
 api.on('workspace:open', (msg = {}) => {
   switchTool(msg.tool === 'codec' ? 'codec' : 'json');
+  if (msg.panel) jsonTools.open(msg.panel, { query: msg.query });
   if (typeof msg.text === 'string' && msg.text.trim()) {
     if (msg.tool === 'codec') {
       $('#cIn').value = msg.text;
       convert();
     } else {
-      const r = formatJson(msg.text, { indent });
-      editor.setValue(r.ok ? r.text : msg.text);
+      api
+        .invoke('json:format', msg.text, indent, false)
+        .then((result) => editor.setValue(result?.text || msg.text))
+        .catch(() => editor.setValue(msg.text));
     }
   }
 });
 
-api.invoke('draft:get', 'workspace-json').then((v) => {
-  if (v && !editor.value) editor.setValue(v);
-  else refresh();
+function applyOpen(payload = {}) {
+  if (typeof payload.text === 'string' && payload.text.trim() && !editor.value) {
+    api
+      .invoke('json:format', payload.text, indent, false)
+      .then((result) => editor.setValue(result?.text || payload.text))
+      .catch(() => editor.setValue(payload.text));
+  }
+  if (payload.panel) jsonTools.open(payload.panel, { query: payload.query });
+}
+
+api.invoke('draft:get', 'workspace-json').then(async (value) => {
+  if (value && !editor.value) {
+    editor.setValue(value);
+    return;
+  }
+  const pending = await api.invoke('workspace:meta').catch(() => null);
+  applyOpen(pending || {});
+  refresh();
 });

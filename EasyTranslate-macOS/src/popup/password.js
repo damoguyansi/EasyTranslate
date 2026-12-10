@@ -1,6 +1,7 @@
 // 密码视图：实时生成、强度显示、候选列表，选项自动记忆
+import { api } from '../ui/api.js';
 import { $, $$, esc, copyText, debounce } from '../ui/dom.js';
-import { generatePassword, passwordStrength, DEFAULT_PASSWORD_OPTIONS } from '../core/password.js';
+import { DEFAULT_PASSWORD_OPTIONS } from '../core/password.js';
 import { state, saveSettings } from './state.js';
 
 export function initPassword() {
@@ -29,20 +30,20 @@ export function initPassword() {
     $('#pwStrength').textContent = text;
   }
 
-  function generate() {
+  async function generate() {
     try {
-      current = generatePassword(opts);
+      const result = await api.invoke('password:generate', opts, 6);
+      current = result?.password || '';
       value.value = current;
-      const s = passwordStrength(current);
-      setStrength(s.level, `密码强度：${s.label}`);
-      $('#pwStrength').title = `约 ${s.bits} bits 熵`;
-      more.innerHTML = Array.from({ length: 6 }, () => {
-        const p = generatePassword(opts);
-        return `<button data-pw="${esc(p)}" title="${esc(p)}">${esc(p)}</button>`;
-      }).join('');
+      const strength = result?.strength || { level: 0, label: '—', bits: 0 };
+      setStrength(strength.level, `密码强度：${strength.label}`);
+      $('#pwStrength').title = `约 ${strength.bits} bits 熵`;
+      more.innerHTML = (result?.candidates || [])
+        .map((candidate) => `<button data-pw="${esc(candidate)}" title="${esc(candidate)}">${esc(candidate)}</button>`)
+        .join('');
     } catch (e) {
       current = '';
-      value.value = e.message;
+      value.value = e.message || String(e);
       setStrength(0, '密码强度：—');
       more.innerHTML = '';
     }

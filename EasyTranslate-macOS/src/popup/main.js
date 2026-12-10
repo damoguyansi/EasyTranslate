@@ -1,7 +1,9 @@
-// 菜单栏弹窗入口：标签切换、全局键盘、与主进程事件对接
+// 菜单栏弹窗入口：标签切换、全局快捷键、拖动、与 Rust 命令/事件对接
 import { api } from '../ui/api.js';
-import { $, $$, closeMenu } from '../ui/dom.js';
+import { $, $$, closeMenu, toast } from '../ui/dom.js';
 import { hydrateIcons } from '../ui/icons.js';
+import { createTabs } from '../app/tabs.js';
+import { initWindowDrag } from '../app/drag.js';
 import { state, loadSettings, saveSettings } from './state.js';
 import { initTranslate } from './translate.js';
 import { initJson } from './json.js';
@@ -13,30 +15,43 @@ import { initSettings } from './settings.js';
 const TABS = ['translate', 'password', 'auth', 'json', 'codec'];
 const views = {};
 let current = '';
+let tabs = null;
+
+function markPinned(pinned) {
+  const button = $('#pinBtn');
+  if (!button) return;
+  button.classList.toggle('on', !!pinned);
+  button.title = pinned ? '已固定：失焦不隐藏' : '固定窗口（失焦不隐藏）';
+}
+
+/** 只负责视图切换，不碰标签滑块（滑块通过 onChange 回到这里）。 */
+function activate(tab) {
+  if (!views[tab]) tab = 'translate';
+  if (current === tab) return;
+  $$('.view').forEach((view) => view.classList.toggle('on', view.id === `view-${tab}`));
+  const previous = current;
+  current = tab;
+  views[previous]?.onHide?.();
+  views[tab]?.onShow?.();
+  $('#settingsBtn')?.classList.toggle('on', tab === 'settings');
+  if (TABS.includes(tab) && state.settings.lastTab !== tab) saveSettings({ lastTab: tab });
+}
 
 function switchTab(tab, { focus = true } = {}) {
   if (!views[tab]) tab = 'translate';
-  if (tab !== current) {
-    $$('.view').forEach((v) => v.classList.toggle('on', v.id === `view-${tab}`));
-    $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-    moveIndicator(tab);
-    $('#settingsBtn').classList.toggle('on', tab === 'settings');
-    const prev = current;
-    current = tab;
-    views[prev]?.onHide?.();
-    views[tab]?.onShow?.();
-    if (TABS.includes(tab) && state.settings.lastTab !== tab) saveSettings({ lastTab: tab });
+  if (TABS.includes(tab)) {
+    tabs?.setIndicatorVisible(true);
+    tabs?.select(tab);
+    activate(tab);
+  } else {
+    tabs?.setIndicatorVisible(false);
+    $$('#tabs button').forEach((button) => {
+      button.classList.remove('on');
+      button.setAttribute('aria-selected', 'false');
+    });
+    activate(tab);
   }
   if (focus) views[tab]?.focus?.();
-}
-
-function moveIndicator(tab) {
-  const btn = $(`#tabs button[data-tab="${tab}"]`);
-  const ind = $('#tabInd');
-  $('#tabs').classList.toggle('none', !btn);
-  if (!btn) return;
-  ind.style.width = btn.offsetWidth + 'px';
-  ind.style.transform = `translateX(${btn.offsetLeft}px)`;
 }
 
 async function boot() {
@@ -51,36 +66,52 @@ async function boot() {
   views.auth = initAuth();
   views.settings = initSettings();
 
-  $('#tabs').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-tab]');
-    if (b) switchTab(b.dataset.tab);
+  // 视图先就绪，再建标签块（initial 会触发 onChange → activate）
+  const initial = TABS.includes(state.settings.lastTab) ? state.settings.lastTab : 'translate';
+  tabs = createTabs({
+    container: $('#tabs'),
+    indicator: $('#tabInd'),
+    buttons: $$('#tabs button'),
+    initial,
+    onChange: (tab) => activate(tab)
   });
-  $('#settingsBtn').addEventListener('click', () => switchTab(current === 'settings' ? state.settings.lastTab : 'settings'));
-  $('#captureBtn').addEventListener('click', () => api.invoke('capture:start', { mode: 'annotate' }));
+  activate(initial);
+
+  $('#tabs').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-tab]');
+    if (button) switchTab(button.dataset.tab);
+  });
+
+  $('#settingsBtn').addEventListener('click', () =>
+    switchTab(current === 'settings' ? state.settings.lastTab : 'settings')
+  );
+  $('#captureBtn').addEventListener('click', () => {
+    api.invoke('capture:start', { mode: 'annotate' }).catch(() => toast('截图将在 Phase 3 接入'));
+  });
 
   const pinBtn = $('#pinBtn');
   pinBtn.addEventListener('click', async () => {
     const on = await api.invoke('popup:set-pinned', !pinBtn.classList.contains('on'));
-    pinBtn.classList.toggle('on', !!on);
-    pinBtn.title = on ? '已固定：失焦不隐藏' : '固定窗口（失焦不隐藏）';
+    markPinned(!!on);
   });
+  document.addEventListener('et:pinned', (event) => markPinned(event.detail));
 
-  document.addEventListener('keydown', (e) => {
-    const mod = e.metaKey || e.ctrlKey;
-    if (e.key === 'Escape' && !e.defaultPrevented) {
+  document.addEventListener('keydown', (event) => {
+    const mod = event.metaKey || event.ctrlKey;
+    if (event.key === 'Escape' && !event.defaultPrevented) {
       if (document.querySelector('.dialog-mask, .menu')) return closeMenu();
       if (current === 'settings') return switchTab(state.settings.lastTab);
       api.send('popup:hide');
       return;
     }
-    if (mod && /^[1-5]$/.test(e.key)) {
-      e.preventDefault();
-      switchTab(TABS[Number(e.key) - 1]);
-    } else if (mod && e.key === ',') {
-      e.preventDefault();
+    if (mod && /^[1-5]$/.test(event.key)) {
+      event.preventDefault();
+      switchTab(TABS[Number(event.key) - 1]);
+    } else if (mod && event.key === ',') {
+      event.preventDefault();
       switchTab('settings');
-    } else if (mod && e.key.toLowerCase() === 'w') {
-      e.preventDefault();
+    } else if (mod && event.key.toLowerCase() === 'w') {
+      event.preventDefault();
       api.send('popup:hide');
     }
   });
@@ -90,14 +121,19 @@ async function boot() {
     views[current]?.onReveal?.(msg);
     if (!msg.text && !msg.qr) views[current]?.focus?.(true);
   });
+  api.on('capture:done', (msg = {}) => {
+    if (msg.message) toast(msg.message);
+  });
   api.on('auth:qr', (text) => {
     switchTab('auth');
     views.auth.onReveal({ qr: text });
   });
 
-  switchTab(state.settings.lastTab || 'translate');
-  requestAnimationFrame(() => moveIndicator(current));
-  window.addEventListener('resize', () => moveIndicator(current));
+  // 拖动：标题栏与标签栏空白处；交互元素不触发
+  initWindowDrag(api);
+
+  switchTab(initial, { focus: false });
+  requestAnimationFrame(() => tabs.refresh());
 }
 
 boot();

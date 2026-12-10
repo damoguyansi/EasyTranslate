@@ -1,14 +1,14 @@
-name: Release macOS
+name: Release macOS (Tauri)
 
-# 推送 v* 标签（如 v3.0.0）时，在 macOS 上测试、打包 universal dmg 并发布到 GitHub Releases
+# 推送 tauri-v* 标签（如 tauri-v4.0.0）时，在 macOS 上测试、打包 universal dmg 并发布
 on:
   push:
     tags:
-      - 'v*'
+      - 'tauri-v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: '要发布的标签（例如 v3.0.0），留空则只打包不发布'
+        description: '要发布的标签（例如 tauri-v4.0.0），留空则只打包不发布'
         required: false
 
 permissions:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-14
     defaults:
       run:
         working-directory: EasyTranslate-macOS
@@ -29,15 +29,26 @@ jobs:
           cache: npm
           cache-dependency-path: EasyTranslate-macOS/package-lock.json
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: EasyTranslate-macOS/src-tauri -> target
+
       - name: Install dependencies
         run: npm ci
 
       - name: Test
-        run: npm test
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace
+          npm run build:web
+          npm test
 
-      # 导入固定的代码签名证书：每次发布都用同一身份签名，
-      # macOS 的屏幕录制 / 辅助功能授权在升级后保持有效，无需重新授权
+      # 与 v3 相同的固定自签名证书：签名身份稳定，TCC（屏幕录制/辅助功能）授权在升级后保持
       - name: Import signing certificate
+        working-directory: .
         env:
           P12_BASE64: ${{ secrets.MACOS_CERT_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -51,14 +62,12 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
           if ! security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security; then
-            # 仅输出不泄露密钥的诊断信息：证书文件指纹前缀与密码长度
             echo "p12 sha256: $(shasum -a 256 "$RUNNER_TEMP/cert.p12" | cut -c1-16)，密码长度: ${#P12_PASSWORD}"
             echo "::error::证书导入失败，请检查 MACOS_CERT_P12 / MACOS_CERT_PASSWORD"; exit 1
           fi
           rm -f "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          # 自签名证书需在构建机上信任后才能用于 codesign
           security find-certificate -c "EasyTranslate Code Signing" -p "$KEYCHAIN" > "$RUNNER_TEMP/cert.pem"
           sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
           HASH="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/EasyTranslate Code Signing/ {print $2; exit}')"
@@ -67,41 +76,53 @@ jobs:
             echo "::error::签名证书不匹配或不可用（期望 $EXPECTED_SHA1，实际 '$HASH'）"
             exit 1
           fi
-          echo "EASYTRANSLATE_CODESIGN_IDENTITY=$HASH" >> "$GITHUB_ENV"
+          echo "APPLE_SIGNING_IDENTITY=$HASH" >> "$GITHUB_ENV"
 
       - name: Build universal dmg
-        run: npm run dist
+        run: npx tauri build --target universal-apple-darwin
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CI: 'true'
 
-      - name: Verify code signature
+      - name: Verify code signature and architecture
         run: |
-          APP="dist/mac-universal/EasyTranslate.app"
+          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/EasyTranslate.app"
           codesign --verify --deep --strict "$APP"
           codesign -dvv "$APP" 2>&1 | grep -E "Identifier=|Authority=|Signature=|TeamIdentifier="
-          codesign -d -r- "$APP" 2>&1 | grep designated
           if codesign -dvv "$APP" 2>&1 | grep -q "Signature=adhoc"; then
             echo "::error::应用仍是 ad-hoc 签名，升级后将需要重新授权"; exit 1
           fi
+          lipo -info "$APP/Contents/MacOS/EasyTranslate"
+          ls -lh src-tauri/target/universal-apple-darwin/release/bundle/dmg/
+
+      - name: Rename artifact
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          cd src-tauri/target/universal-apple-darwin/release/bundle/dmg
+          VERSION="${TAG#tauri-v}"
+          for f in *.dmg; do mv "$f" "EasyTranslate-${VERSION}-universal.dmg"; done
+          ls -lh
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: EasyTranslate-macOS
-          path: EasyTranslate-macOS/dist/*.dmg
+          path: EasyTranslate-macOS/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+        if: startsWith(github.ref, 'refs/tags/tauri-v') || github.event.inputs.tag != ''
+        working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          NOTES="../.github/release-notes/${TAG}.md"
+          NOTES=".github/release-notes/${TAG}.md"
+          DMG="EasyTranslate-macOS/src-tauri/target/universal-apple-darwin/release/bundle/dmg"/*.dmg
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.dmg --clobber
+            gh release upload "$TAG" $DMG --clobber
           elif [ -f "$NOTES" ]; then
-            gh release create "$TAG" dist/*.dmg --title "EasyTranslate ${TAG}" --notes-file "$NOTES"
+            gh release create "$TAG" $DMG --title "EasyTranslate ${TAG}" --notes-file "$NOTES"
           else
-            gh release create "$TAG" dist/*.dmg --title "EasyTranslate ${TAG}" --generate-notes
+            gh release create "$TAG" $DMG --title "EasyTranslate ${TAG}" --generate-notes
           fi

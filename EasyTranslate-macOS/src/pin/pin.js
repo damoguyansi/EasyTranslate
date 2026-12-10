@@ -1,55 +1,45 @@
-// 钉图窗口：拖动移动、滚轮缩放、双击 / Esc 关闭、右键菜单
+// 钉图窗口：显示截图、拖动移动、双击/Esc 关闭、右键菜单。
 import { api } from '../ui/api.js';
+import { showMenu } from '../ui/dom.js';
 
 const img = document.getElementById('img');
-const zoomEl = document.getElementById('zoom');
-let base = 0;
-let zoomTimer;
 
-api.on('pin:image', ({ png }) => {
-  img.src = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
-  base = innerWidth;
+api.on('pin:image', (payload = {}) => {
+  if (payload.src) img.src = payload.src;
 });
+api.invoke('pin_ready').catch(() => {});
 
 let drag = null;
-window.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
-  drag = { x: e.screenX, y: e.screenY };
+window.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  drag = { x: event.screenX, y: event.screenY };
   document.body.classList.add('moving');
 });
-window.addEventListener('mousemove', (e) => {
+
+window.addEventListener('pointermove', (event) => {
   if (!drag) return;
-  const dx = e.screenX - drag.x;
-  const dy = e.screenY - drag.y;
-  if (!dx && !dy) return;
-  drag = { x: e.screenX, y: e.screenY };
-  api.send('pin:action', 'move', { dx, dy });
+  const dx = event.screenX - drag.x;
+  const dy = event.screenY - drag.y;
+  drag.x = event.screenX;
+  drag.y = event.screenY;
+  if (dx || dy) api.invoke('pin_move', { dx, dy }).catch(() => {});
 });
-window.addEventListener('mouseup', () => {
+
+function endDrag() {
   drag = null;
   document.body.classList.remove('moving');
+}
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+
+window.addEventListener('dblclick', () => api.invoke('pin_close').catch(() => {}));
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') api.invoke('pin_close').catch(() => {});
 });
-window.addEventListener('dblclick', () => api.send('pin:action', 'close'));
-window.addEventListener('contextmenu', (e) => {
-  e.preventDefault();
-  api.send('pin:action', 'menu');
-});
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') api.send('pin:action', 'close');
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') api.send('pin:action', 'copy');
-});
-window.addEventListener(
-  'wheel',
-  (e) => {
-    e.preventDefault();
-    api.send('pin:action', 'zoom', e.deltaY < 0 ? 1 : -1);
-  },
-  { passive: false }
-);
-window.addEventListener('resize', () => {
-  if (!base) return;
-  zoomEl.textContent = Math.round((innerWidth / base) * 100) + '%';
-  zoomEl.classList.add('show');
-  clearTimeout(zoomTimer);
-  zoomTimer = setTimeout(() => zoomEl.classList.remove('show'), 900);
+window.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  showMenu(event.clientX, event.clientY, [
+    { label: '关闭', action: () => api.invoke('pin_close').catch(() => {}) },
+    { label: '关闭全部钉图', action: () => api.invoke('capture:close-all-pins').catch(() => {}) }
+  ]);
 });

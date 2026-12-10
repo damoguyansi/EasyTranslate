@@ -1,0 +1,133 @@
+//! 屏幕窗口枚举：进程内调用 CGWindowListCopyWindowInfo，替代 v3 的 JXA 子进程。
+//!
+//! 返回顺序为前台 → 后台，供覆盖层做「悬停选中窗口」。
+
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
+use core_graphics::display::CGDisplay;
+use core_graphics::window::{kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly};
+
+type RawDict = CFDictionary<*const std::ffi::c_void, *const std::ffi::c_void>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowInfo {
+    pub owner: String,
+    pub layer: i64,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+const IGNORED_OWNERS: [&str; 5] = [
+    "Window Server",
+    "Dock",
+    "Control Center",
+    "SystemUIServer",
+    "Notification Center",
+];
+
+fn dict_raw(dict: &RawDict, key: &str) -> Option<CFType> {
+    let key = CFString::new(key);
+    let raw_key = key.as_concrete_TypeRef() as *const std::ffi::c_void;
+    let value = dict.find(raw_key)?;
+    // SAFETY: CGWindowList 返回的字典在本次调用期间有效
+    Some(unsafe { CFType::wrap_under_get_rule(*value) })
+}
+
+fn dict_string(dict: &RawDict, key: &str) -> Option<String> {
+    dict_raw(dict, key)?
+        .downcast::<CFString>()
+        .map(|value| value.to_string())
+}
+
+fn dict_number(dict: &RawDict, key: &str) -> Option<f64> {
+    dict_raw(dict, key)?
+        .downcast::<CFNumber>()
+        .and_then(|value| value.to_f64())
+}
+
+fn dict_bounds(dict: &RawDict) -> Option<(f64, f64, f64, f64)> {
+    let bounds = dict_raw(dict, "kCGWindowBounds")?;
+    let bounds = bounds.downcast::<RawDict>()?;
+    Some((
+        dict_number(&bounds, "X")?,
+        dict_number(&bounds, "Y")?,
+        dict_number(&bounds, "Width")?,
+        dict_number(&bounds, "Height")?,
+    ))
+}
+
+/// 列出屏幕上（layer 0–25、可见、尺寸足够）的窗口；`exclude_pid` 用于排除自身。
+pub fn list_on_screen(exclude_pid: i32) -> Vec<WindowInfo> {
+    let options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    let Some(array) = CGDisplay::window_list_info(options, None) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for index in 0..array.len() {
+        let Some(item) = array.get(index) else {
+            continue;
+        };
+        let raw = *item;
+        if raw.is_null() {
+            continue;
+        }
+        // SAFETY: 元素是 CGWindowList 返回的 CFDictionary
+        let value = unsafe { CFType::wrap_under_get_rule(raw) };
+        let Some(dict) = value.downcast::<RawDict>() else {
+            continue;
+        };
+
+        let owner = dict_string(&dict, "kCGWindowOwnerName").unwrap_or_default();
+        if owner.is_empty() {
+            continue;
+        }
+        if IGNORED_OWNERS.contains(&owner.as_str()) || owner.starts_with("EasyTranslate") {
+            continue;
+        }
+        let pid = dict_number(&dict, "kCGWindowOwnerPID").unwrap_or(0.0) as i32;
+        if exclude_pid != 0 && pid == exclude_pid {
+            continue;
+        }
+        let layer = dict_number(&dict, "kCGWindowLayer").unwrap_or(0.0) as i64;
+        let alpha = dict_number(&dict, "kCGWindowAlpha").unwrap_or(1.0);
+        if !(0..=25).contains(&layer) || alpha <= 0.01 {
+            continue;
+        }
+        let Some((x, y, w, h)) = dict_bounds(&dict) else {
+            continue;
+        };
+        if w < 16.0 || h < 16.0 {
+            continue;
+        }
+        out.push(WindowInfo {
+            owner,
+            layer,
+            x,
+            y,
+            w,
+            h,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumeration_does_not_panic_and_filters_self() {
+        let windows = list_on_screen(std::process::id() as i32);
+        for window in &windows {
+            assert!(window.w >= 16.0 && window.h >= 16.0);
+            assert!((0..=25).contains(&window.layer));
+            assert!(!window.owner.is_empty());
+            assert!(!window.owner.starts_with("EasyTranslate"));
+        }
+    }
+}

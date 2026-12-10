@@ -6,25 +6,31 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src https://dict.youdao.com; script-src 'self'" />
   <title>EasyTranslate</title>
   <link rel="stylesheet" href="../ui/base.css" />
+  <link rel="stylesheet" href="../ui/tabs.css" />
   <link rel="stylesheet" href="./popup.css" />
 </head>
 <body>
   <div class="app">
-    <header class="top">
-      <nav class="tabs" id="tabs">
-        <span class="tab-ind" id="tabInd"></span>
-        <button data-tab="translate" data-icon="translate" title="翻译 ⌘1"><span>翻译</span></button>
-        <button data-tab="password" data-icon="key" title="密码 ⌘2"><span>密码</span></button>
-        <button data-tab="auth" data-icon="shield" title="Auth 验证码 ⌘3"><span>Auth</span></button>
-        <button data-tab="json" data-icon="braces" title="JSON ⌘4"><span>JSON</span></button>
-        <button data-tab="codec" data-icon="code" title="编码 ⌘5"><span>编码</span></button>
-      </nav>
-      <div class="top-actions">
-        <button class="icon-btn" id="captureBtn" data-icon="scissors" title="截图"></button>
-        <button class="icon-btn" id="pinBtn" data-icon="pin" title="固定窗口（失焦不隐藏）"></button>
-        <button class="icon-btn" id="settingsBtn" data-icon="settings" title="设置 ⌘,"></button>
+    <header class="titlebar" data-drag-surface>
+      <div class="brand">
+        <img src="../img/icon16.png" alt="" />
+        <span>EasyTranslate</span>
+      </div>
+      <div class="title-actions">
+        <button class="icon-btn" id="captureBtn" data-icon="scissors" title="截图" data-no-drag></button>
+        <button class="icon-btn" id="pinBtn" data-icon="pin" title="固定窗口（失焦不隐藏）" data-no-drag></button>
+        <button class="icon-btn" id="settingsBtn" data-icon="settings" title="设置 ⌘," data-no-drag></button>
       </div>
     </header>
+
+    <nav class="tabbar" id="tabs" role="tablist" aria-label="功能标签" data-drag-surface>
+      <span class="tab-ind" id="tabInd" aria-hidden="true"></span>
+      <button role="tab" data-tab="translate" data-icon="translate" title="翻译 ⌘1" aria-controls="view-translate" aria-selected="true"><span class="label">翻译</span></button>
+      <button role="tab" data-tab="password" data-icon="key" title="密码 ⌘2" aria-controls="view-password" aria-selected="false"><span class="label">密码</span></button>
+      <button role="tab" data-tab="auth" data-icon="shield" title="Auth 验证码 ⌘3" aria-controls="view-auth" aria-selected="false"><span class="label">Auth</span></button>
+      <button role="tab" data-tab="json" data-icon="braces" title="JSON ⌘4" aria-controls="view-json" aria-selected="false"><span class="label">JSON</span></button>
+      <button role="tab" data-tab="codec" data-icon="code" title="编码 ⌘5" aria-controls="view-codec" aria-selected="false"><span class="label">编码</span></button>
+    </nav>
 
     <main class="views">
       <!-- ============ 翻译 ============ -->

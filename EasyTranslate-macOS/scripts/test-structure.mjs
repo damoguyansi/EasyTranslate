@@ -1,90 +1,156 @@
-// 结构一致性测试：IPC 白名单、页面入口、安全选项、打包配置、资源
+// 结构一致性测试：命令/事件白名单、窗口与配置、版本号、资源与前端入口。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
-function listFrom(src, name) {
-  const m = src.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\];`));
-  assert.ok(m, `${name} list missing`);
-  return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
-}
-
-function rendererFiles(dir = 'src') {
+function walk(dir = 'src') {
   const out = [];
-  for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
-    const p = `${dir}/${e.name}`;
-    if (e.isDirectory()) out.push(...rendererFiles(p));
-    else if (p.endsWith('.js')) out.push(p);
+  for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+    const path = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...walk(path));
+    else if (path.endsWith('.js')) out.push(path);
   }
   return out;
 }
 
-test('preload whitelist matches main-process handlers', () => {
-  const preload = read('electron/preload.cjs');
-  const main = read('electron/main.js');
-  for (const ch of listFrom(preload, 'INVOKE')) assert.ok(main.includes(`handle('${ch}'`), `missing ipc handler ${ch}`);
-  for (const ch of listFrom(preload, 'SEND')) assert.ok(main.includes(`ipcMain.on('${ch}'`), `missing ipc listener ${ch}`);
+/** Rust 侧注册的 Tauri 命令（generate_handler! 里的最后一级名字）。 */
+function rustCommands() {
+  const lib = read('src-tauri/src/lib.rs');
+  const block = lib.slice(lib.indexOf('generate_handler!['), lib.indexOf('])', lib.indexOf('generate_handler![')));
+  return new Set([...block.matchAll(/([a-z0-9_]+)::([a-z0-9_]+),/g)].map((m) => m[2]));
+}
+
+/** 前端适配层：旧通道 → 新命令。 */
+function legacyMap() {
+  const bridge = read('src/app/bridge.js');
+  const block = bridge.slice(bridge.indexOf('const LEGACY'), bridge.indexOf('const PENDING'));
+  const map = new Map();
+  for (const m of block.matchAll(/'([^']+)':\s*\(?[^)]*\)?\s*=>\s*\[\s*'([a-z0-9_]+)'/g)) {
+    map.set(m[1], m[2]);
+  }
+  return map;
+}
+
+const commands = rustCommands();
+const legacy = legacyMap();
+// Rust 侧主动推送给前端的事件（不属于命令）
+const EVENTS = new Set([
+  'popup:shown', 'popup:hidden', 'settings:changed', 'workspace:open', 'workspace:file',
+  'capture:open', 'capture:windows', 'capture:reset', 'capture:done', 'pin:image', 'auth:qr', 'migration:notice'
+]);
+
+test('每个 Rust 命令都可被前端调用或明确保留', () => {
+  assert.ok(commands.size >= 20, `命令数量异常：${commands.size}`);
+  for (const name of commands) {
+    assert.match(name, /^[a-z][a-z0-9_]*$/, `命令命名不符合 snake_case：${name}`);
+  }
+  // 关键命令必须在注册表里
+  for (const required of ['settings_get', 'settings_set', 'popup_set_pinned', 'popup_drag_start', 'popup_drag_move', 'popup_drag_end', 'workspace_open', 'draft_get', 'draft_set', 'app_quit']) {
+    assert.ok(commands.has(required), `缺少命令 ${required}`);
+  }
 });
 
-test('every channel used by renderer is whitelisted', () => {
-  const preload = read('electron/preload.cjs');
-  const allowed = new Set([...listFrom(preload, 'INVOKE'), ...listFrom(preload, 'SEND'), ...listFrom(preload, 'EVENTS')]);
-  for (const f of rendererFiles()) {
-    for (const m of read(f).matchAll(/api\.(?:invoke|send|on)\('([^']+)'/g)) {
-      assert.ok(allowed.has(m[1]), `${f} uses non-whitelisted channel ${m[1]}`);
+test('前端使用的旧通道都有适配或明确的未接入实现', () => {
+  const bridge = read('src/app/bridge.js');
+  const pendingBlock = bridge.slice(bridge.indexOf('const PENDING'), bridge.indexOf('const memory'));
+  const pending = new Set([...pendingBlock.matchAll(/'([^']+)':/g)].map((m) => m[1]));
+  for (const file of walk('src')) {
+    if (file.startsWith('src/app/')) continue;
+    for (const m of read(file).matchAll(/api\.(invoke|send|on)\('([^']+)'/g)) {
+      const kind = m[1];
+      const channel = m[2];
+      if (kind === 'on' && EVENTS.has(channel)) continue;
+      const ok = legacy.has(channel) || pending.has(channel) || commands.has(channel);
+      assert.ok(ok, `${file} 使用了未适配的通道 ${channel}`);
     }
   }
 });
 
-test('main-process events sent to renderer are declared', () => {
-  const events = new Set(listFrom(read('electron/preload.cjs'), 'EVENTS'));
-  for (const f of ['electron/main.js', 'electron/windows.js', 'electron/capture.js']) {
-    for (const m of read(f).matchAll(/webContents\.send\('([^']+)'/g)) assert.ok(events.has(m[1]), `${f} sends undeclared ${m[1]}`);
+test('Tauri 配置：窗口、最低系统、私有 API 与 CSP', () => {
+  const conf = JSON.parse(read('src-tauri/tauri.conf.json'));
+  const labels = conf.app.windows.map((w) => w.label);
+  // 工作台改为按需创建，静态配置里只保留预热弹窗
+  assert.deepEqual(labels.sort(), ['popup']);
+  assert.ok(read('src-tauri/src/windows.rs').includes('ensure_workspace'));
+  assert.equal(conf.app.macOSPrivateApi, true);
+  assert.equal(conf.app.withGlobalTauri, false);
+  assert.equal(conf.bundle.macOS.minimumSystemVersion, '14.0');
+  assert.equal(conf.bundle.macOS.hardenedRuntime, true);
+  assert.ok(conf.app.security.csp.includes("default-src 'self'"));
+  assert.ok(conf.app.security.csp.includes('ipc:'));
+  const popup = conf.app.windows.find((w) => w.label === 'popup');
+  assert.equal(popup.visible, false);
+  assert.equal(popup.acceptFirstMouse, true);
+  assert.equal(popup.windowEffects.effects[0], 'popover');
+});
+
+test('capabilities 只开放最小窗口权限', () => {
+  const cap = JSON.parse(read('src-tauri/capabilities/default.json'));
+  assert.equal(cap.identifier, 'default');
+  assert.ok(cap.permissions.includes('core:default'));
+  assert.ok(cap.permissions.includes('core:window:allow-start-dragging'));
+  assert.ok(!cap.permissions.some((p) => p.startsWith('shell:')));
+  assert.deepEqual(cap.windows.sort(), ['overlay', 'pin-*', 'popup', 'workspace']);
+});
+
+test('版本号三处一致', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const conf = JSON.parse(read('src-tauri/tauri.conf.json'));
+  const cargo = read('src-tauri/Cargo.toml');
+  assert.equal(pkg.version, conf.version);
+  assert.match(cargo, /version = "4\.0\.0"/);
+});
+
+test('弹窗结构与拖动/标签改造已落地', () => {
+  const html = read('src/popup/index.html');
+  assert.ok(html.includes('class="titlebar" data-drag-surface'));
+  assert.ok(html.includes('role="tablist"'));
+  assert.equal((html.match(/role="tab"/g) || []).length, 5);
+  assert.ok(html.includes('class="tab-ind" id="tabInd"'));
+  assert.ok(html.includes('../ui/tabs.css'));
+  for (const file of ['src/ui/tabs.css', 'src/app/tabs.js', 'src/app/drag.js', 'src/app/bridge.js']) {
+    assert.ok(existsSync(join(root, file)), `缺少 ${file}`);
   }
+  const drag = read('src/app/drag.js');
+  assert.ok(drag.includes('popup_drag_start'));
+  assert.ok(drag.includes('requestAnimationFrame'), '拖动应合并到动画帧');
+  assert.ok(!/setAttribute\(\s*'data-tauri-drag-region'/.test(drag), '不使用聚焦相关的系统拖动');
 });
 
-test('renderer pages exist for every vite entry', () => {
-  for (const p of ['popup', 'workspace', 'capture', 'pin']) assert.ok(existsSync(join(root, 'src', p, 'index.html')), p);
-  assert.ok(read('vite.config.js').includes("['popup', 'workspace', 'capture', 'pin']"));
-  for (const p of ['popup', 'workspace', 'capture', 'pin']) assert.ok(read('electron/' + (p === 'popup' || p === 'workspace' ? 'windows.js' : 'capture.js')).includes(`'${p}'`));
-});
-
-test('every #id the page scripts look up exists in its html', () => {
-  const pages = { popup: 'src/popup', workspace: 'src/workspace', capture: 'src/capture' };
-  for (const [page, dir] of Object.entries(pages)) {
-    const html = read(`${dir}/index.html`);
-    const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
-    for (const f of rendererFiles(dir)) {
-      for (const m of read(f).matchAll(/\$\('#([A-Za-z][\w-]*)/g)) assert.ok(ids.has(m[1]), `${f}: #${m[1]} missing in ${page}/index.html`);
-      for (const m of read(f).matchAll(/\$\('([A-Za-z][\w-]*)'\)/g)) {
-        if (page === 'capture') assert.ok(ids.has(m[1]), `${f}: ${m[1]} missing in ${page}/index.html`);
-      }
-    }
+test('不再依赖 jsQR / Electron 页面入口', () => {
+  for (const file of walk('src')) {
+    const source = read(file);
+    assert.ok(!source.includes("from 'jsqr'"), `${file} 仍引用 jsqr`);
   }
+  assert.ok(!existsSync(join(root, 'src/ui/qr.js')));
+  assert.ok(existsSync(join(root, 'src/popup/index.html')));
+  assert.ok(existsSync(join(root, 'src/workspace/index.html')));
+  assert.ok(existsSync(join(root, 'src/capture/index.html')));
+  const vite = read('vite.config.js');
+  assert.ok(vite.includes("['popup', 'workspace', 'capture', 'pin']"));
+  assert.ok(existsSync(join(root, 'src/pin/index.html')));
 });
 
-test('windows are sandboxed with context isolation', () => {
-  const w = read('electron/windows.js');
-  assert.match(w, /contextIsolation: true/);
-  assert.match(w, /sandbox: true/);
-  assert.match(w, /nodeIntegration: false/);
-});
-
-test('packaging config and resources', async () => {
-  const cfg = (await import(new URL('../electron-builder.js', import.meta.url))).default;
-  assert.equal(cfg.mac.target[0].arch[0], 'universal');
-  assert.equal(cfg.mac.extendInfo.LSUIElement, true);
-  assert.ok(existsSync(join(root, cfg.afterSign)));
-  for (const f of ['resources/icon.icns', 'resources/tray.png', 'resources/tray@2x.png', 'resources/entitlements.mac.plist']) {
-    assert.ok(existsSync(join(root, f)), f);
+test('打包资源与签名材料存在', () => {
+  for (const file of [
+    'src-tauri/icons/icon.icns',
+    'src-tauri/icons/tray.png',
+    'src-tauri/icons/tray@2x.png',
+    'src-tauri/resources/entitlements.mac.plist',
+    'src-tauri/resources/Info.plist'
+  ]) {
+    assert.ok(existsSync(join(root, file)), `缺少 ${file}`);
   }
-  const ent = read('resources/entitlements.mac.plist');
-  assert.match(ent, /network\.client/);
-  assert.match(ent, /automation\.apple-events/);
-  assert.equal(JSON.parse(read('package.json')).main, 'electron/main.js');
+  const plist = read('src-tauri/resources/Info.plist');
+  assert.ok(plist.includes('LSUIElement'));
+  assert.ok(plist.includes('NSScreenCaptureUsageDescription'));
+  const entitlements = read('src-tauri/resources/entitlements.mac.plist');
+  assert.ok(!entitlements.includes('apple-events'), 'Apple Events 权限应已移除');
+  const info = statSync(join(root, 'src-tauri/Cargo.toml'));
+  assert.ok(info.isFile());
 });

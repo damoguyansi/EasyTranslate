@@ -103,3 +103,55 @@ body { display: flex; flex-direction: column; height: 100vh; }
 /* ---------- 编码 ---------- */
 textarea.plain { flex: 1; width: 100%; border: none; outline: none; resize: none; background: transparent; padding: 12px 14px; font-size: 13px; line-height: 1.6; }
 textarea.plain.error { color: var(--danger); }
+
+/* ---------- JSON 工具面板（查询 / 校验 / 对比 / 转换 / 表格） ---------- */
+.json-panel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 46%;
+  min-height: 150px;
+  border-top: 0.5px solid var(--line);
+  background: var(--surface);
+}
+.json-panel[hidden] { display: none; }
+.json-panel-head {
+  display: flex; align-items: center; gap: 8px;
+  height: 34px; padding: 0 8px 0 12px; flex: none;
+  border-bottom: 0.5px solid var(--line);
+}
+.json-panel-title { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.json-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+
+.panel-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.panel-row .field { flex: 1; min-width: 160px; }
+.panel-textarea {
+  width: 100%; min-height: 72px; max-height: 160px; resize: vertical;
+  font: 12px var(--mono); line-height: 1.55; padding: 8px 10px;
+  border-radius: var(--radius-sm); border: none; outline: none;
+  background: var(--field); box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+.panel-result {
+  flex: 1; min-height: 60px; margin: 0; padding: 8px 10px; overflow: auto;
+  border-radius: var(--radius-sm); background: var(--field);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font: 12px var(--mono); line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+}
+.panel-empty { color: var(--text-3); font-size: 12px; padding: 10px 2px; }
+.panel-issues { display: flex; flex-direction: column; gap: 3px; }
+.panel-issue {
+  display: grid; grid-template-columns: minmax(90px, auto) 1fr; gap: 8px;
+  padding: 5px 8px; border-radius: 6px; background: var(--hover); font-size: 12px;
+}
+.panel-issue .p { font-family: var(--mono); color: var(--accent); cursor: pointer; }
+.panel-issue.error { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.panel-issue .kind { font-size: 10.5px; padding: 0 5px; border-radius: 4px; color: #fff; }
+.panel-issue .kind.added { background: var(--success); }
+.panel-issue .kind.removed { background: var(--danger); }
+.panel-issue .kind.changed { background: var(--warning); color: #1c1c1e; }
+.panel-table-wrap { overflow: auto; max-height: 100%; border-radius: 6px; box-shadow: inset 0 0 0 0.5px var(--line); }
+.panel-table { border-collapse: collapse; font: 12px var(--mono); min-width: 100%; }
+.panel-table th, .panel-table td { padding: 4px 8px; text-align: left; border-bottom: 0.5px solid var(--line); white-space: nowrap; }
+.panel-table th { position: sticky; top: 0; background: var(--surface-solid); color: var(--text-2); font-weight: 600; }
+.panel-table td.null { color: var(--text-3); }
+.panel-meta { color: var(--text-3); font-size: 11.5px; }

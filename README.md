@@ -27,7 +27,7 @@ EasyTranslate 是一个免费、轻量、零广告的多功能工具箱：**自�
 | 子项目 | 形态 | 适用场景 |
 | --- | --- | --- |
 | [`EasyTranslate-chrome/`](EasyTranslate-chrome) | 浏览器扩展（Chrome / Edge，Manifest V3） | 网页划词翻译、右键菜单翻译 |
-| [`EasyTranslate-macOS/`](EasyTranslate-macOS) | macOS 菜单栏应用（Electron） | 全局快捷键随时唤出、划词翻译、微信式截图标注、窗口置顶，脱离浏览器独立运行 |
+| [`EasyTranslate-macOS/`](EasyTranslate-macOS) | macOS 菜单栏应用（Rust + Tauri 2） | 全局快捷键随时唤出、划词翻译、微信式截图标注、窗口置顶，脱离浏览器独立运行 |
 
 **亮点**
 - 🌐 输入即译，自动检测中/英文，无需手动选择语言
@@ -43,14 +43,19 @@ EasyTranslate 是一个免费、轻量、零广告的多功能工具箱：**自�
 # 浏览器扩展
 cd EasyTranslate-chrome && npm install && npm run build   # 产物在 dist/，加载到 chrome://extensions
 
-# macOS 应用
-cd EasyTranslate-macOS && npm install && npm run dev       # 开发模式
-cd EasyTranslate-macOS && npm run dist                      # 打包出 dmg 安装包
+# macOS 应用（Rust + Tauri 2）
+cd EasyTranslate-macOS && npm install
+npm run dev                                                 # 开发模式（Vite + Tauri）
+npm test && npm run test:rust                               # 契约测试 + Rust 测试
+APPLE_SIGNING_IDENTITY=<证书 SHA-1> npx tauri build --target universal-apple-darwin  # 签名 dmg
+
+# 旧版 Electron 应用（v3.0.1，已归档）
+cd EasyTranslate-macOS-electron && npm install && npm run dist
 ```
 
 ### Logo / 品牌素材
 
-统一品牌标志位于 [`assets/logo/`](assets/logo)：`logo.svg`（矢量源文件）与 `logo-1024.png`（1024×1024 母版）。两个子项目的所有图标（浏览器扩展 16/32/48/128px icon、macOS 应用 `.icns`、DMG 安装包图标）均由该母版统一派生，菜单栏图标除外——菜单栏图标遵循 macOS 系统规范，使用单色模板图标（见 `EasyTranslate-macOS/resources/tray.png`）。
+统一品牌标志位于 [`assets/logo/`](assets/logo)：`logo.svg`（矢量源文件）与 `logo-1024.png`（1024×1024 母版）。两个子项目的所有图标（浏览器扩展 16/32/48/128px icon、macOS 应用 `.icns`、DMG 安装包图标）均由该母版统一派生，菜单栏图标除外——菜单栏图标遵循 macOS 系统规范，使用单色模板图标（见 `EasyTranslate-macOS/src-tauri/icons/tray.png`）。
 
 ### 下载安装包
 
@@ -76,7 +81,7 @@ The same design system and core logic ship in two forms, matched to how you actu
 | Sub-project | Form factor | Best for |
 | --- | --- | --- |
 | [`EasyTranslate-chrome/`](EasyTranslate-chrome) | Browser extension (Chrome / Edge, Manifest V3) | Selection-translate on web pages, right-click context menu |
-| [`EasyTranslate-macOS/`](EasyTranslate-macOS) | macOS menu-bar app (Electron) | Global shortcuts to summon it instantly, selection-translate, WeChat-style screenshot annotation, always-on-top windows — runs independently of any browser |
+| [`EasyTranslate-macOS/`](EasyTranslate-macOS) | macOS menu-bar app (Rust + Tauri 2) | Global shortcuts to summon it instantly, selection-translate, WeChat-style screenshot annotation, always-on-top windows — runs independently of any browser |
 
 **Highlights**
 - 🌐 Type and it translates — language is auto-detected, no manual source/target picking
@@ -93,13 +98,18 @@ See each sub-project's README for full usage instructions.
 cd EasyTranslate-chrome && npm install && npm run build   # output in dist/, load via chrome://extensions
 
 # macOS app
-cd EasyTranslate-macOS && npm install && npm run dev       # dev mode
-cd EasyTranslate-macOS && npm run dist                      # build the .dmg installer
+cd EasyTranslate-macOS && npm install
+npm run dev                                                 # dev mode (Vite + Tauri)
+npm test && npm run test:rust                               # contract + Rust tests
+APPLE_SIGNING_IDENTITY=<cert-sha1> npx tauri build --target universal-apple-darwin  # signed dmg
+
+# Archived Electron app (v3.0.1)
+cd EasyTranslate-macOS-electron && npm install && npm run dist
 ```
 
 ### Logo / brand assets
 
-The unified brand mark lives in [`assets/logo/`](assets/logo): `logo.svg` (vector source) and `logo-1024.png` (1024×1024 master). Every icon in both sub-projects — the browser extension's 16/32/48/128px icons, the macOS app's `.icns`, and the DMG installer icon — is derived from this single master. The exception is the macOS menu-bar tray icon, which follows Apple's HIG and uses a monochrome template image instead (see `EasyTranslate-macOS/resources/tray.png`).
+The unified brand mark lives in [`assets/logo/`](assets/logo): `logo.svg` (vector source) and `logo-1024.png` (1024×1024 master). Every icon in both sub-projects — the browser extension's 16/32/48/128px icons, the macOS app's `.icns`, and the DMG installer icon — is derived from this single master. The exception is the macOS menu-bar tray icon, which follows Apple's HIG and uses a monochrome template image instead (see `EasyTranslate-macOS/src-tauri/icons/tray.png`).
 
 ### Download installers
 

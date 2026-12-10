@@ -210,6 +210,9 @@ export function initTranslate() {
       if (msg.notice === 'accessibility') {
         toast('划词翻译需要「辅助功能」权限，请在设置中授权', 'error');
       }
+      if (msg.notice === 'empty-selection') {
+        toast('没有读取到选中文本，请先选中文字再试', 'error');
+      }
       if (msg.text) {
         src.value = msg.text.slice(0, MAX);
         updateCount();
@@ -289,9 +292,14 @@ function playAudio(url, text) {
 
 function speak(text, lang) {
   if (!text?.trim()) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
-  const map = { 'zh-Hans': 'zh-CN', 'zh-Hant': 'zh-TW', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', fr: 'fr-FR', de: 'de-DE', es: 'es-ES', ru: 'ru-RU' };
-  u.lang = map[lang] || lang || 'en-US';
-  speechSynthesis.speak(u);
+  const code = lang || 'en';
+  // 优先使用 Rust + 系统语音（WKWebView 不保证提供 Web Speech API）
+  api.invoke('speech:speak', text, code).catch(() => {
+    if (typeof speechSynthesis === 'undefined') return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
+    const map = { 'zh-Hans': 'zh-CN', 'zh-Hant': 'zh-TW', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', fr: 'fr-FR', de: 'de-DE', es: 'es-ES', ru: 'ru-RU' };
+    u.lang = map[code] || code;
+    speechSynthesis.speak(u);
+  });
 }

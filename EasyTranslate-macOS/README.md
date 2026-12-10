@@ -1,115 +1,83 @@
-<p align="center">
-  <img src="resources/icon.png" width="96" height="96" alt="EasyTranslate logo" />
-</p>
+# EasyTranslate · macOS（Rust + Tauri）
 
-<h1 align="center">EasyTranslate · macOS 菜单栏工具箱</h1>
+> 开发中：Phase 0–4 完成（含工作台 JSON 面板）；性能加固与发布链路进行中。
+> 旧版 Electron 实现已归档到 [`../EasyTranslate-macOS-electron/`](../EasyTranslate-macOS-electron)（v3.0.1）。
 
-<p align="center"><a href="#中文">中文</a> · <a href="#english">English</a></p>
+用 Rust + Tauri 2 重写 macOS 菜单栏工具箱，目标是更低的常驻内存、更快的唤起与截图，以及把翻译、JSON、编码、密码、TOTP、截图标注全部下沉到 Rust。
 
----
+## 已有能力（Phase 4）
 
-## 中文
+- 菜单栏图标 + 右键菜单（打开、划词、截图、JSON 工作台、编码工具、设置、退出）
+- 单实例、开机启动、全局快捷键（注册/冲突检测/录制暂停恢复）
+- 弹窗与工作台窗口、原生材质、深浅色跟随
+- **弹窗可鼠标拖动**（跨屏夹取、位置记忆、拖动即固定、双击复位待接入）
+- **顶部标签块重做**（玻璃滑块、窄窗图标模式、键盘可达、Reduce Motion 降级）
+- 设置/历史/草稿存储与 **v3 数据自动导入**（只读旧文件）
+- 翻译 / 词典 / 历史 / 朗读：Rust 请求（连接池、系统代理、超时、LRU、可取消）+ 系统语音朗读
+- 划词翻译：Accessibility 直读选中文本；个别应用回退到模拟 ⌘C 并在读取后恢复剪贴板，权限缺失时引导授权
+- 密码：Rust 无偏随机一次生成主密码 + 候选 + 熵
+- 验证码：钥匙串 + AES-256-GCM 保险箱、每秒批量 tick（secret 不下发前端）、Electron v10 自动迁移
+- `et-core`：语言检测、编解码、JSON、密码、TOTP、词典、翻译、截图几何（35 项单元测试）
+- 截图：全屏覆盖层、窗口悬停、放大镜取色、7 种标注、复制/保存/钉图、二维码识别（Rust 合成原分辨率 PNG）
+- JSON：JSONC/JSON5/JSONL、JSONPath/JMESPath 查询、Schema 校验与推断、结构 Diff、YAML/TOML/CSV/XML 互转、宽松修复、表格投影/Flatten；弹窗与工作台（查询/校验/对比/转换/表格面板）均已走 Rust
+- 自检：`--selftest` 无界面验证 JSON/编码/TOTP/截图合成与真实翻译、词典请求
 
-> 翻译 · JSON · 编码 · 密码 · 验证码 · 截图标注，常驻 macOS 菜单栏，一个快捷键随叫随到。
-
-v3 是一次完全重写：主进程模块化，窗口预热，界面改为原生风格并跟随系统深色模式，功能也做了补全。
-
-### 功能
-
-| 功能 | 说明 |
-| --- | --- |
-| 翻译 | 输入即翻译（支持 9 种语言，自动识别）、朗读、⌘↩ 复制译文、历史记录；**划词翻译** ⌘⇧Y 可在任意应用中使用 |
-| JSON | 弹窗内快速格式化 / 压缩 / 转义，⌘↩ 格式化，可定位错误行列；支持多层转义 JSON 自动解包 |
-| JSON 工作台 | CodeMirror 编辑器 + 按需渲染的树形视图（大文件也流畅），键名排序、搜索定位、路径复制、打开 / 拖入 / 保存文件、窗口置顶 |
-| 编码 | Base64（含 URL 安全）/ URL / Unicode / HTML 实体实时互转，时间戳转换，SHA-1/256/512 哈希 |
-| 密码 | 加密安全随机数（无偏差），保证每类字符至少出现一次，可排除易混淆字符，熵值强度显示，候选列表，选项自动记忆 |
-| 验证码（TOTP） | 粘贴二维码图片 / 框选屏幕扫码 / 手动输入密钥；**支持 Google Authenticator 导出的批量迁移二维码**；搜索、拖拽排序、备注、改名；数据由系统钥匙串加密保存 |
-| 截图 | 秒开（覆盖层预热 + 原生 `screencapture`），悬停自动识别窗口，矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 文字 / 序号标注，放大镜取色（⌘C 复制色值），识别二维码，复制 / 保存 / 钉在屏幕上 |
-| 钉图 | 拖动移动、滚轮缩放、右键复制 / 保存、双击或 Esc 关闭 |
-| 设置 | 自定义全局快捷键（冲突检测）、开机自启、外观、中文默认译入语言、自动复制译文、权限状态一览 |
-
-### 快捷键
-
-| 全局 | |
-| --- | --- |
-| ⌘⇧T | 显示 / 隐藏主窗口（出现在鼠标所在屏幕） |
-| ⌘⇧Y | 划词翻译 |
-| ⌘⇧Z | 截图 |
-
-| 主窗口 | | 截图 | |
-| --- | --- | --- | --- |
-| ⌘1 – ⌘5 | 切换功能 | 1 – 7 | 切换标注工具 |
-| ⌘, | 设置 | ↩ / 双击选区 | 复制并退出 |
-| ⌘↩ | 复制译文 / 格式化 JSON | ⌘S | 保存 |
-| Esc | 隐藏窗口 | ⌘Z | 撤销 |
-| | | 方向键 | 微调选区（⇧ 10px，⌘ 调整大小） |
-| | | 右键 | 重新选择 / 退出 |
-
-全局快捷键均可在「设置」中修改。主窗口右上角 📌 可固定窗口，失焦时不再自动隐藏。
-
-### 权限
-
-- **屏幕录制**：截图需要。首次截图时系统会提示，授权后重新打开应用。
-- **辅助功能**：划词翻译需要（用于发送 ⌘C 读取选中文字）。
-
-设置页会显示两项权限的当前状态，并提供一键跳转。
-
-### 开发
+## 命令
 
 ```bash
 npm install
-npm run dev     # Vite + Electron（自动注入开发地址）
-npm test        # node:test 单元 / 结构测试
-npm run build   # 构建渲染进程
-npm run dist    # 打包 universal dmg（需在 macOS 上执行）
+npm run dev          # tauri dev（自动启动 Vite）
+npm run build:web    # 只构建前端
+npm run test:rust    # 全部 Rust 单测
+npm run build:release # release 二进制
+npm run perf          # 冷启动 / 弹窗延迟 / RSS 采样
+npm test             # 结构/契约测试
+npm run fmt          # cargo fmt --check
+npm run clippy       # clippy -D warnings
+./src-tauri/target/debug/easytranslate --selftest   # 自检（需先 cargo build）
+ET_SHOW_POPUP=1 npm run dev   # 启动后自动弹出弹窗，便于目视检查
 ```
 
-> npm 11 默认不执行依赖的安装脚本，若 `npm run dev` 提示找不到 Electron，可执行 `node node_modules/electron/install.js` 下载 Electron 运行时。
+要求：macOS 14+、Xcode Command Line Tools、Rust ≥ 1.82、Node ≥ 20。
 
-### 项目结构
+打包（universal dmg，需要签名证书）：
 
-```
-electron/
-  main.js        入口：托盘、应用菜单、IPC、启动流程
-  windows.js     菜单栏弹窗（常驻预热）与工作台窗口
-  capture.js     截图：screencapture 抓屏、窗口识别、覆盖层、钉图
-  selection.js   划词读取（异步，保留并恢复剪贴板）
-  shortcuts.js   全局快捷键注册 / 冲突检测
-  translator.js  翻译服务（主进程 net.fetch，走系统代理，LRU 缓存）
-  clipboard.js   剪贴板封装
-  store.js       JSON 存储（防抖原子写入，自动导入 v2 数据）
-  vault.js       验证码账号加密存储（safeStorage）
-  preload.cjs    sandbox 预加载，IPC 白名单
-src/
-  core/          纯函数：语言、JSON、编码、密码、TOTP（Node 测试直接覆盖）
-  ui/            设计系统、图标、通用组件、二维码识别
-  popup/         菜单栏弹窗（翻译 / JSON / 编码 / 密码 / 验证码 / 设置）
-  workspace/     工作台（CodeMirror 编辑器 + 树视图 + 编码）
-  capture/       截图标注覆盖层
-  pin/           钉图窗口
-scripts/         dev 启动脚本与测试
-build/           打包后签名脚本
-resources/       图标、托盘图标、entitlements
+```bash
+# 本机：把 signing/EasyTranslate-codesign.p12 导入钥匙串后
+APPLE_SIGNING_IDENTITY=796A034A1780D2719D7D711DEF36F7964A8C7368 \
+  npx tauri build --target universal-apple-darwin
 ```
 
-### 技术栈
+CI 使用 `.github/workflows/release-macos-tauri.yml`，从仓库密钥导入同一张固定证书，产物为 `EasyTranslate-<version>-universal.dmg`。
 
-Electron 45 · Vite 8 · CodeMirror 6 · jsQR · 原生 Canvas 标注 · macOS `screencapture` / CGWindowList（JXA）。
+## 目录
 
----
+```
+src/                 前端（保留 v3 UI；新增 app/bridge、app/tabs、app/drag）
+src-tauri/src/       Tauri 应用层（窗口/托盘/快捷键/存储/拖动/命令）
+src-tauri/crates/et-core/   纯 Rust 业务核心
+src-tauri/crates/et-macos/  macOS 原生能力（按阶段接入）
+scripts/             结构与契约测试
+docs/                架构说明
+```
 
-## English
+## 阶段
 
-> Translate · JSON · Encoders · Passwords · 2FA codes · Screenshot annotation — in your macOS menu bar.
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| 0 | 脚手架、et-core、配置、基线 | ✅ |
+| 1 | 外壳：托盘/窗口/快捷键/存储/迁移 | ✅ |
+| 1.5 | 弹窗拖动 + 标签块 | ✅ |
+| 2 | JSON 基础、编码/哈希/时间、密码、Auth 与保险箱迁移 | ✅ |
+| 3 | 截图、标注合成、QR、钉图 | ✅（CG 抓屏 + WebView 钉图；SCK/原生钉图列为增强） |
+| 4 | JSON 扩展（JSONC/JSON5/JSONL、查询、Schema、Diff、表格、YAML/TOML/CSV/XML 互转、修复） | ✅（jq 语法待接入） |
+| 5 | 性能加固（启动/唤起/RSS 基准） | ✅（冷启动中位数 158 ms，接近 150 ms 目标） |
+| 6 | universal 签名构建、CI、beta | 进行中（本地已产出签名 universal dmg；CI 工作流已加） |
+| 7 | 替换旧目录、发布 v4.0.0 | ✅ 目录已切换；发布待打 tag |
 
-v3 is a ground-up rewrite with a modular main process, pre-warmed windows, a native-looking UI that follows system dark mode, and a more complete feature set:
+## 权限
 
-- **Translate**: translate-as-you-type across 9 languages with auto-detect, text-to-speech, history, and **selection translate** (⌘⇧Y) from any app.
-- **JSON**: quick format / minify / escape in the popup, plus a workspace window with a CodeMirror editor, a lazily rendered tree view, key sorting, search, path copy, and file open/save.
-- **Encoders**: live Base64 (incl. URL-safe), URL, Unicode, and HTML entities, along with timestamp conversion and SHA hashes.
-- **Passwords**: unbiased crypto RNG with guaranteed character classes, an entropy-based strength meter, and remembered options.
-- **2FA (TOTP)**: add by pasting a QR image, scanning the screen, or entering a secret manually, and **import Google Authenticator migration QR codes**. Accounts are encrypted with the system keychain.
-- **Screenshot**: opens instantly via a pre-warmed overlay and native `screencapture`, auto-detects windows, and supports 7 annotation tools, a color picker, QR decoding, and copy / save / pin-to-screen.
-- **Settings**: customizable global shortcuts with conflict detection, launch at login, appearance, and permission status.
+- 屏幕录制：截图需要（Phase 3 接入）
+- 辅助功能：划词翻译需要（通过 Accessibility 直接读取选中文本）
 
-Run `npm install`, then `npm run dev` / `npm test` / `npm run dist` (packaging requires macOS).
+签名沿用仓库内固定自签名证书，升级后「屏幕录制 / 辅助功能」授权保持有效。

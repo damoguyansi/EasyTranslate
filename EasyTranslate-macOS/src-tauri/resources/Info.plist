@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>EasyTranslate 需要屏幕录制权限来截图。</string>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>EasyTranslate 需要辅助功能权限来读取你选中的文字，用于划词翻译。</string>
+</dict>
+</plist>

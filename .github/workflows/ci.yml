@@ -1,0 +1,60 @@
+name: CI (Tauri macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'EasyTranslate-macOS/**'
+      - '.github/workflows/ci-tauri.yml'
+  pull_request:
+    paths:
+      - 'EasyTranslate-macOS/**'
+      - '.github/workflows/ci-tauri.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: EasyTranslate-macOS
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: EasyTranslate-macOS/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: EasyTranslate-macOS/src-tauri -> target
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Rust format
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+      - name: Rust clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
+
+      - name: Frontend build
+        run: npm run build:web
+
+      - name: Contract tests
+        run: npm test
+
+      - name: Build app (arm64)
+        run: cargo build --manifest-path src-tauri/Cargo.toml

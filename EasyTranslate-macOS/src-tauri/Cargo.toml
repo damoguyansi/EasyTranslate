@@ -1,0 +1,74 @@
+[workspace]
+resolver = "2"
+members = [".", "crates/et-core", "crates/et-macos"]
+
+[workspace.package]
+version = "4.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+base64 = "0.22"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+getrandom = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+lru = "0.12"
+
+[package]
+name = "easytranslate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "EasyTranslate macOS 菜单栏工具箱（Rust + Tauri）"
+default-run = "easytranslate"
+
+[lib]
+name = "easytranslate_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+et-core = { path = "crates/et-core" }
+et-macos = { path = "crates/et-macos" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "brotli", "rustls-tls", "socks"] }
+system-configuration = "0.7"
+keyring = { version = "3", features = ["apple-native"] }
+aes-gcm = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["block-padding"] }
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+zeroize = { version = "1", features = ["derive"] }
+base64.workspace = true
+chrono.workspace = true
+sha1.workspace = true
+getrandom.workspace = true
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = 3
+
+[profile.dev]
+opt-level = 0

@@ -31,6 +31,15 @@
       <button class="btn" id="toU">中文→\u</button>
       <button class="btn" id="fromU">\u→中文</button>
       <span class="divider"></span>
+      <span class="divider"></span>
+      <div class="seg" id="jsonTools">
+        <button data-panel="query">查询</button>
+        <button data-panel="schema">校验</button>
+        <button data-panel="diff">对比</button>
+        <button data-panel="convert">转换</button>
+        <button data-panel="table">表格</button>
+      </div>
+      <span class="divider"></span>
       <select id="indent" class="field compact" title="缩进">
         <option value="2">2 空格</option>
         <option value="4">4 空格</option>
@@ -67,6 +76,15 @@
         <div class="tree mono" id="tree" tabindex="0"></div>
       </section>
     </div>
+
+    <section class="json-panel" id="jsonPanel" hidden>
+      <div class="json-panel-head">
+        <span class="json-panel-title" id="panelTitle">查询</span>
+        <span class="grow"></span>
+        <button class="icon-btn sm" id="panelClose" data-icon="x" title="关闭"></button>
+      </div>
+      <div class="json-panel-body" id="panelBody"></div>
+    </section>
 
     <footer class="statusbar">
       <span class="state" id="state"></span>

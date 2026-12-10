@@ -1,0 +1,82 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "EasyTranslate",
+  "version": "4.0.0",
+  "identifier": "com.damoguyansi.easytranslate",
+  "build": {
+    "beforeDevCommand": "npm run dev:web",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build:web",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "popup",
+        "title": "EasyTranslate",
+        "url": "popup/index.html",
+        "width": 420,
+        "height": 600,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "fullscreen": false,
+        "shadow": true,
+        "acceptFirstMouse": true,
+        "hiddenTitle": true,
+        "visibleOnAllWorkspaces": true,
+        "windowEffects": {
+          "effects": [
+            "popover"
+          ],
+          "state": "active"
+        }
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost; media-src https://dict.youdao.com; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://localhost:5173; media-src https://dict.youdao.com; connect-src ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "dmg"
+    ],
+    "icon": [
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
+    "category": "Utility",
+    "shortDescription": "翻译 · JSON · 编码 · 密码 · 验证码 · 截图",
+    "longDescription": "EasyTranslate 是常驻 macOS 菜单栏的多功能工具箱：自动中英互译、划词翻译、JSON 工作台、编码转换、密码生成、TOTP 验证码与微信式截图标注。",
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "hardenedRuntime": true,
+      "entitlements": "resources/entitlements.mac.plist",
+      "infoPlist": "resources/Info.plist",
+      "dmg": {
+        "windowSize": {
+          "width": 540,
+          "height": 380
+        },
+        "appPosition": {
+          "x": 130,
+          "y": 220
+        },
+        "applicationFolderPosition": {
+          "x": 410,
+          "y": 220
+        }
+      }
+    }
+  }
+}
