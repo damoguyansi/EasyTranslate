@@ -112,8 +112,10 @@ pub fn run() {
             None,
         ))
         .setup(|app| {
+            let boot = started_at();
             let data_dir = app.path().app_data_dir()?;
             app.manage(AppState::new(data_dir));
+            tracing::info!(target: "perf", phase = "state", ms = boot.elapsed().as_millis() as u64, "startup phase");
 
             #[cfg(target_os = "macos")]
             app.handle()
@@ -129,6 +131,7 @@ pub fn run() {
             );
 
             tray::build(app.handle())?;
+            tracing::info!(target: "perf", phase = "tray", ms = boot.elapsed().as_millis() as u64, "startup phase");
 
             let shortcut_map = settings
                 .get("shortcuts")
@@ -139,12 +142,23 @@ pub fn run() {
                 tracing::warn!(?failed, "部分全局快捷键注册失败");
             }
 
-            windows::attach_popup_behaviour(app.handle());
+            tracing::info!(target: "perf", phase = "shortcuts", ms = boot.elapsed().as_millis() as u64, "startup phase");
+            // 托盘/快捷键先就绪，再同步预热弹窗（生产包内资产已嵌入，预热即生效）
             tracing::info!(
                 target: "perf",
                 startup_ms = started_at().elapsed().as_millis() as u64,
                 "startup ready"
             );
+            if std::env::var_os("ET_NO_PREWARM").is_none() {
+                match windows::ensure_popup(app.handle()) {
+                    Ok(_) => tracing::info!(
+                        target: "perf",
+                        popup_ready_ms = started_at().elapsed().as_millis() as u64,
+                        "popup prewarmed"
+                    ),
+                    Err(error) => tracing::warn!(%error, "预热弹窗失败"),
+                }
+            }
 
             // 开发自检：ET_WORKSPACE=1 启动后打开工作台（可配合 ET_PANEL / ET_QUERY）
             if let Ok(panel) = std::env::var("ET_WORKSPACE") {

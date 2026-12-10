@@ -12,35 +12,7 @@
   "app": {
     "macOSPrivateApi": true,
     "withGlobalTauri": false,
-    "windows": [
-      {
-        "label": "popup",
-        "title": "EasyTranslate",
-        "url": "popup/index.html",
-        "width": 420,
-        "height": 600,
-        "visible": false,
-        "focus": false,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "maximizable": false,
-        "minimizable": false,
-        "fullscreen": false,
-        "shadow": true,
-        "acceptFirstMouse": true,
-        "hiddenTitle": true,
-        "visibleOnAllWorkspaces": true,
-        "windowEffects": {
-          "effects": [
-            "popover"
-          ],
-          "state": "active"
-        }
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost; media-src https://dict.youdao.com; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
       "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://localhost:5173; media-src https://dict.youdao.com; connect-src ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173; font-src 'self' data:"

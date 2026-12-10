@@ -6,9 +6,45 @@ use serde_json::{json, Value};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
+/// 按需创建菜单栏弹窗（托盘就绪后后台预热，避免阻塞启动）。
+pub fn ensure_popup(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(window) = app.get_webview_window("popup") {
+        return Ok(window);
+    }
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        "popup",
+        tauri::WebviewUrl::App("popup/index.html".into()),
+    )
+    .title("EasyTranslate")
+    .inner_size(420.0, 600.0)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .accept_first_mouse(true)
+    .hidden_title(true)
+    .visible_on_all_workspaces(true)
+    .effects(tauri::utils::config::WindowEffectsConfig {
+        effects: vec![tauri::window::Effect::Popover],
+        state: Some(tauri::window::EffectState::Active),
+        radius: None,
+        color: None,
+        interactive: false,
+    })
+    .build()
+    .map_err(|e| e.to_string())?;
+    attach_popup_behaviour(app);
+    Ok(window)
+}
+
 fn popup_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    app.get_webview_window("popup")
-        .ok_or_else(|| "弹窗未就绪".to_string())
+    ensure_popup(app)
 }
 
 fn cursor_point(app: &AppHandle) -> (f64, f64) {
