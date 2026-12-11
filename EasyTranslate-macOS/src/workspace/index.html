@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="./workspace.css" />
 </head>
 <body>
-  <header class="titlebar">
+  <header class="titlebar" data-drag-surface>
     <div class="seg" id="toolSeg">
       <button data-tool="json" class="on">JSON</button>
       <button data-tool="codec">编码转换</button>
@@ -21,7 +21,7 @@
 
   <!-- ============ JSON ============ -->
   <section class="tool on" id="tool-json">
-    <div class="toolbar">
+    <div class="toolbar" data-drag-surface>
       <button class="btn primary" id="fmt" title="格式化 ⇧⌘F">格式化</button>
       <button class="btn" id="min" title="压缩 ⇧⌘M">压缩</button>
       <button class="btn" id="sort" data-icon="sort" title="按键名排序">排序</button>

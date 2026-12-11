@@ -124,6 +124,25 @@ pub fn popup_reset_position(app: AppHandle) -> CmdResult<()> {
     windows::reset_popup_position(&app)
 }
 
+/// 窗口拖动开始：返回当前窗口逻辑坐标。
+#[tauri::command]
+pub fn window_drag_start(window: tauri::WebviewWindow) -> CmdResult<Value> {
+    let position = window.outer_position().map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    Ok(json!({
+        "x": position.x as f64 / scale,
+        "y": position.y as f64 / scale
+    }))
+}
+
+/// 窗口拖动：移动到逻辑坐标。
+#[tauri::command]
+pub fn window_drag_move(window: tauri::WebviewWindow, x: f64, y: f64) -> CmdResult<()> {
+    window
+        .set_position(tauri::LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn popup_set_pinned(app: AppHandle, pinned: bool) -> CmdResult<bool> {
     Ok(windows::set_pinned(&app, pinned))
