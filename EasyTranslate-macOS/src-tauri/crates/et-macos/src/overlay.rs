@@ -4,11 +4,11 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
+use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBezierPath,
     NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSImage, NSSavePanel, NSScreen, NSView, NSWindow,
+    NSForegroundColorAttributeName, NSImage, NSSavePanel, NSScreen, NSTextField, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
@@ -24,6 +24,7 @@ pub enum NativeShape {
     Pen { pts: Vec<(f64, f64)> },
     Mosaic { pts: Vec<(f64, f64)>, size: f64 },
     Number { x: f64, y: f64, n: u32 },
+    Text { x: f64, y: f64, text: String },
 }
 
 type ShapeHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
@@ -49,6 +50,7 @@ enum Tool {
     Pen,
     Mosaic,
     Number,
+    Text,
 }
 
 struct OverlayIvars {
@@ -61,6 +63,8 @@ struct OverlayIvars {
     current: RefCell<Option<NativeShape>>,
     mouse: Cell<NSPoint>,
     counter: Cell<u32>,
+    field: RefCell<Option<Retained<NSTextField>>>,
+    field_origin: Cell<NSPoint>,
 }
 
 fn blue() -> Retained<NSColor> {
@@ -104,6 +108,9 @@ fn stroke_shape(shape: &NativeShape) {
             }
             path.setLineWidth(3.0);
             path.stroke();
+        }
+        NativeShape::Text { x, y, text } => {
+            draw_overlay_text(text, NSPoint::new(*x, *y), 16.0);
         }
         NativeShape::Number { x, y, n } => {
             NSColor::colorWithRed_green_blue_alpha(0.04, 0.52, 1.0, 1.0).setFill();
@@ -166,6 +173,7 @@ fn toolbar_layout(selection: NSRect, bounds: NSRect) -> Vec<(NSRect, Action)> {
         Action::Tool(Tool::Pen),
         Action::Tool(Tool::Mosaic),
         Action::Tool(Tool::Number),
+        Action::Tool(Tool::Text),
         Action::Copy,
         Action::Save,
         Action::Pin,
@@ -262,6 +270,24 @@ fn draw_icon(action: Action, rect: NSRect) {
         }
         Action::Tool(Tool::Number) => {
             path.appendBezierPathWithOvalInRect(inset);
+        }
+        Action::Tool(Tool::Text) => {
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height,
+            ));
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.5,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.5,
+                inset.origin.y,
+            ));
         }
         Action::Copy => {
             path.appendBezierPathWithRect(NSRect::new(
@@ -384,6 +410,10 @@ define_class!(
                 }
             }
             let tool = self.ivars().tool.get();
+            if tool == Tool::Text {
+                self.start_text_field(point);
+                return;
+            }
             if tool != Tool::None {
                 self.ivars().origin.set(point);
                 self.ivars().dragging.set(true);
@@ -413,6 +443,7 @@ define_class!(
                         pts: vec![(point.x, point.y)],
                         size: 18.0,
                     },
+                    Tool::Text => unreachable!(),
                     Tool::Number => {
                         let n = self.ivars().counter.get() + 1;
                         self.ivars().counter.set(n);
@@ -466,6 +497,7 @@ define_class!(
                         pts.push((current_point.x, current_point.y));
                     }
                     Some(NativeShape::Number { .. }) => {}
+                    Some(NativeShape::Text { .. }) => {}
                     None => {}
                 }
                 drop(current);
@@ -501,6 +533,22 @@ define_class!(
             self.setNeedsDisplay(true);
         }
 
+        #[unsafe(method(commitText:))]
+        fn commit_text(&self, _sender: &AnyObject) {
+            let Some(field) = self.ivars().field.borrow_mut().take() else { return };
+            let text = field.stringValue().to_string();
+            field.removeFromSuperview();
+            let text = text.trim().to_string();
+            if !text.is_empty() {
+                self.ivars().shapes.borrow_mut().push(NativeShape::Text {
+                    x: self.ivars().field_origin.get().x,
+                    y: self.ivars().field_origin.get().y,
+                    text,
+                });
+            }
+            self.setNeedsDisplay(true);
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             match event.keyCode() {
@@ -519,6 +567,7 @@ define_class!(
                 35 => self.ivars().tool.set(Tool::Pen),
                 46 => self.ivars().tool.set(Tool::Mosaic),
                 45 => self.ivars().tool.set(Tool::Number),
+                17 => self.ivars().tool.set(Tool::Text),
                 _ => {}
             }
         }
@@ -664,6 +713,37 @@ impl OverlayView {
 }
 
 impl OverlayView {
+    fn start_text_field(&self, point: NSPoint) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        if let Some(previous) = self.ivars().field.borrow_mut().take() {
+            previous.removeFromSuperview();
+        }
+        let field = NSTextField::new(mtm);
+        field.setFrame(NSRect::new(point, NSSize::new(220.0, 26.0)));
+        field.setStringValue(&NSString::from_str(""));
+        field.setFont(Some(&NSFont::systemFontOfSize(16.0)));
+        field.setTextColor(Some(&NSColor::whiteColor()));
+        field.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.7)));
+        field.setDrawsBackground(true);
+        field.setBezeled(false);
+        field.setEditable(true);
+        field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
+        let target: &AnyObject = unsafe { &*(self as *const Self as *const AnyObject) };
+        unsafe {
+            field.setTarget(Some(target));
+            field.setAction(Some(sel!(commitText:)));
+        }
+        self.addSubview(&field);
+        self.ivars().field_origin.set(point);
+        self.ivars().field.borrow_mut().replace(field.clone());
+        if let Some(window) = self.window() {
+            window.makeFirstResponder(Some(&field));
+        }
+        self.setNeedsDisplay(true);
+    }
+
     fn selection_rect(&self) -> Option<(f64, f64, f64, f64, Vec<NativeShape>)> {
         let selection = self.ivars().selection.get();
         if selection.size.width <= 1.0 || selection.size.height <= 1.0 {
@@ -735,6 +815,11 @@ fn convert_shape(shape: &NativeShape, selection_x: f64, selection_top: f64) -> N
             x: tx(x),
             y: ty(y),
             n,
+        },
+        NativeShape::Text { x, y, text } => NativeShape::Text {
+            x: tx(x),
+            y: ty(y),
+            text,
         },
     }
 }
@@ -823,6 +908,8 @@ pub fn show(
             shapes: RefCell::new(preset_shapes),
             current: RefCell::new(None),
             counter: Cell::new(0),
+            field: RefCell::new(None),
+            field_origin: Cell::new(NSPoint::new(0.0, 0.0)),
             mouse: Cell::new(match initial_mouse {
                 Some((x, y)) => NSPoint::new(x, y),
                 None => NSPoint::new(0.0, 0.0),

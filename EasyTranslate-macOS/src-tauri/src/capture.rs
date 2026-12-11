@@ -316,6 +316,15 @@ fn convert_native_shapes(
                     size: 3.0,
                 }
             }
+            et_macos::overlay::NativeShape::Text { x, y, text } => {
+                et_macos::annotate::Shape::Text {
+                    x,
+                    y,
+                    text,
+                    color: "#ffffff".to_string(),
+                    size: 16.0,
+                }
+            }
         })
         .collect()
 }
