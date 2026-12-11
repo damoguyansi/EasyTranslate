@@ -652,9 +652,20 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
 }
 
 #[tauri::command]
-pub fn sync_pick_dir(app: tauri::AppHandle) -> CmdResult<Option<String>> {
+pub async fn sync_pick_dir(app: tauri::AppHandle) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = app.dialog().file().blocking_pick_folder();
+    // 非阻塞选择器：对话框回调在主线程触发，命令线程等待结果，避免主线程死锁
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog().file().pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(300))
+            .ok()
+            .flatten()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(picked
         .and_then(|file| file.into_path().ok())
         .map(|path| path.display().to_string()))

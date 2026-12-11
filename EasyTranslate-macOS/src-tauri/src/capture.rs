@@ -1148,9 +1148,9 @@ pub fn pin_copy(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Cmd
     }
 }
 
-/// 保存钉图。
+/// 保存钉图（非阻塞对话框，避免主线程等待）。
 #[tauri::command]
-pub fn pin_save(
+pub async fn pin_save(
     app: AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
@@ -1166,13 +1166,22 @@ pub fn pin_save(
         .map(|entry| entry.data_url.clone())
         .ok_or_else(|| "钉图不存在".to_string())?;
     let png = decode_data_url(&data_url).ok_or_else(|| "钉图数据损坏".to_string())?;
-    let path = app
-        .dialog()
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
         .file()
         .set_file_name(timestamp_name("钉图"))
         .add_filter("PNG 图片", &["png"])
-        .blocking_save_file()
-        .and_then(|file| file.into_path().ok());
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(300))
+            .ok()
+            .flatten()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let path = picked.and_then(|file| file.into_path().ok());
     match path {
         Some(path) => {
             std::fs::write(&path, png).map_err(|e| format!("保存失败：{e}"))?;
