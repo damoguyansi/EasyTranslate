@@ -125,6 +125,7 @@ test('截图覆盖层：OCR 入口与双层画布', () => {
   assert.ok(overlay.includes('NativeShape'), '缺少原生标注结构');
   assert.ok(overlay.includes('bezierPathWithOvalInRect'), '缺少椭圆标注绘制');
   assert.ok(overlay.includes('Mosaic'), '缺少马赛克标注');
+  assert.ok(overlay.includes('draw_overlay_text'), '缺少选区尺寸标签绘制');
   assert.ok(read('src-tauri/src/lib.rs').includes('ET_NATIVE_OVERLAY'), '缺少原生覆盖层实验开关');
   assert.ok(read('src-tauri/crates/et-macos/src/pin.rs').includes('PinView'), '缺少原生钉图视图');
   assert.ok(capture.includes('fromWindow'), '未区分窗口/框选');

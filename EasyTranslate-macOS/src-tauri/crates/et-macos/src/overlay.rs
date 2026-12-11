@@ -3,13 +3,15 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezierPath, NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent,
+    NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBezierPath, NSBitmapImageRep, NSColor,
+    NSCompositingOperation, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
     NSImage, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use objc2_image_io::CGImageSource;
 
 /// 覆盖层标注（视图坐标，左下原点）。
@@ -103,6 +105,29 @@ fn stroke_shape(shape: &NativeShape) {
             }
         }
     }
+}
+
+fn draw_overlay_text(text: &str, point: NSPoint, size: f64) -> f64 {
+    let string = NSString::from_str(text);
+    let font = NSFont::systemFontOfSize(size);
+    let white = NSColor::whiteColor();
+    let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+    let objects = [
+        unsafe { &*(&*font as *const NSFont as *const AnyObject) },
+        unsafe { &*(&*white as *const NSColor as *const AnyObject) },
+    ];
+    let attributes: objc2::rc::Retained<NSDictionary<NSString, AnyObject>> =
+        NSDictionary::from_slices(&keys, &objects);
+    let attributed = unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &string,
+            Some(&attributes),
+        )
+    };
+    let text_size = attributed.size();
+    attributed.drawAtPoint(point);
+    text_size.width
 }
 
 define_class!(
@@ -292,6 +317,24 @@ define_class!(
                 path.setLineWidth(1.5);
                 path.stroke();
 
+                let label_point = NSPoint::new(
+                    selection.origin.x + 8.0,
+                    selection.origin.y + selection.size.height - 24.0,
+                );
+                NSColor::colorWithWhite_alpha(0.0, 0.65).setFill();
+                NSBezierPath::fillRect(NSRect::new(
+                    NSPoint::new(label_point.x - 4.0, label_point.y - 3.0),
+                    NSSize::new(96.0, 20.0),
+                ));
+                draw_overlay_text(
+                    &format!(
+                        "{} × {}",
+                        selection.size.width.round(),
+                        selection.size.height.round()
+                    ),
+                    label_point,
+                    12.0,
+                );
             }
             for shape in self.ivars().shapes.borrow().iter() {
                 stroke_shape(shape);
