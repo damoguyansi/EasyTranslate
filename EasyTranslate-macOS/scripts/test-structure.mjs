@@ -119,6 +119,9 @@ test('Auth 加密同步后端与设置入口', () => {
   assert.ok(sync.includes('sync_restore'), '缺少记住设备恢复');
   assert.ok(read('src/popup/auth.js').includes('sync_restore'), 'Auth 页未自动恢复同步密钥');
   assert.ok(read('src/popup/settings.js').includes('remember'), '设置页缺少记住此设备');
+  assert.ok(sync.includes('detect_conflicts'), '缺少冲突检测');
+  assert.ok(sync.includes('lastConflicts'), '缺少冲突记录');
+  assert.ok(read('src/popup/settings.js').includes('lastError'), '设置页未展示同步失败');
 });
 
 test('首页可编辑与窗口圆角', () => {

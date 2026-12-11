@@ -171,6 +171,19 @@ export function initSettings() {
       ? new Date(syncInfo.lastSync).toLocaleString()
       : '—';
     if (syncInfo.remember) $('#syncState').textContent += ' · 已记住此设备';
+    const errorEl = $('#syncError');
+    if (errorEl) {
+      if (syncInfo.lastError) {
+        errorEl.hidden = false;
+        errorEl.textContent = `上次同步失败：${syncInfo.lastError}（本地数据未丢失，可重试）`;
+      } else if (syncInfo.lastConflicts > 0) {
+        errorEl.hidden = false;
+        errorEl.textContent = `上次同步合并了 ${syncInfo.lastConflicts} 个冲突（已取较新版本）`;
+      } else {
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+      }
+    }
   }
 
   $('#syncPick').addEventListener('click', async () => {
@@ -219,7 +232,7 @@ export function initSettings() {
     if (!syncInfo?.enabled) return toast('请先启用同步');
     try {
       const result = await api.invoke('sync_run');
-      toast(`已同步 ${result.accounts} 个账号`);
+      toast(`已同步 ${result.accounts} 个账号${result.conflicts ? `，合并 ${result.conflicts} 个冲突` : ''}`);
       await refreshSync();
     } catch (error) {
       toast(String(error.message || error), 'error');

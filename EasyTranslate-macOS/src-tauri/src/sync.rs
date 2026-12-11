@@ -145,6 +145,34 @@ pub fn merge(
     (merged, tombstones)
 }
 
+/// 两端在上次同步后都改过同一账号、且内容不同 → 冲突（合并时取时间戳较新者）。
+pub fn detect_conflicts(
+    local: &[TotpAccount],
+    remote: &[TotpAccount],
+    last_sync: i64,
+) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    for local_account in local {
+        if account_ts(local_account) <= last_sync {
+            continue;
+        }
+        let Some(remote_account) = remote.iter().find(|item| item.id == local_account.id) else {
+            continue;
+        };
+        if account_ts(remote_account) <= last_sync {
+            continue;
+        }
+        let changed = local_account.secret != remote_account.secret
+            || local_account.issuer != remote_account.issuer
+            || local_account.account != remote_account.account
+            || local_account.remark != remote_account.remark;
+        if changed {
+            conflicts.push(local_account.id.clone());
+        }
+    }
+    conflicts
+}
+
 fn sync_config(store: &crate::store::Store) -> Value {
     store.setting("sync")
 }
@@ -383,6 +411,29 @@ pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
 }
 
 pub fn sync_now(state: &AppState) -> CmdResult<Value> {
+    match sync_now_inner(state) {
+        Ok(result) => {
+            if let Ok(mut store) = state.store.lock() {
+                store.update_settings(&json!({
+                    "sync": { "lastSync": now_ms(), "lastError": Value::Null }
+                }));
+                store.flush();
+            }
+            Ok(result)
+        }
+        Err(error) => {
+            if let Ok(mut store) = state.store.lock() {
+                store.update_settings(&json!({
+                    "sync": { "lastError": error.clone() }
+                }));
+                store.flush();
+            }
+            Err(error)
+        }
+    }
+}
+
+fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
     let config = config_of(state)?;
     let dir = enabled_and_dir(&config).ok_or_else(|| "同步未启用".to_string())?;
     let key = state
@@ -394,19 +445,32 @@ pub fn sync_now(state: &AppState) -> CmdResult<Value> {
         .ok_or_else(|| "同步已锁定，请先输入同步口令".to_string())?;
 
     let (local, tombstones) = load_local(state)?;
+    let config = config_of(state)?;
+    let last_sync = config.get("lastSync").and_then(Value::as_i64).unwrap_or(0);
     let remote = read_remote(&dir, &key)?;
-    let (merged, merged_tombstones) = match remote {
-        Some(remote) => merge(&local, &tombstones, &remote),
-        None => (local.clone(), tombstones.clone()),
+    let (merged, merged_tombstones, conflicts) = match remote {
+        Some(remote) => {
+            let conflicts = detect_conflicts(&local, &remote.accounts, last_sync);
+            let (merged, merged_tombstones) = merge(&local, &tombstones, &remote);
+            (merged, merged_tombstones, conflicts)
+        }
+        None => (local.clone(), tombstones.clone(), Vec::new()),
     };
+    if let Ok(mut store) = state.store.lock() {
+        store.update_settings(&json!({
+            "sync": { "lastConflicts": conflicts }
+        }));
+        store.flush();
+    }
     save_local(state, &merged, &merged_tombstones)?;
     let payload = current_payload(state, &merged, &merged_tombstones);
     write_remote(&dir, &key, &payload)?;
 
-    let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
-    store.update_settings(&json!({ "sync": { "lastSync": now_ms() } }));
-    store.flush();
-    Ok(json!({ "accounts": merged.len(), "updatedAt": payload.updated_at }))
+    Ok(json!({
+        "accounts": merged.len(),
+        "updatedAt": payload.updated_at,
+        "conflicts": conflicts.len()
+    }))
 }
 
 pub fn spawn_push(app: tauri::AppHandle) {
@@ -465,6 +529,12 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
         "fileExists": file_exists,
         "lastSync": config.get("lastSync").and_then(Value::as_i64).unwrap_or(0),
         "remember": config.get("remember").and_then(Value::as_bool).unwrap_or(false),
+        "lastError": config.get("lastError").and_then(Value::as_str).unwrap_or(""),
+        "lastConflicts": config
+            .get("lastConflicts")
+            .and_then(Value::as_array)
+            .map(|items| items.len())
+            .unwrap_or(0),
     }))
 }
 
@@ -694,6 +764,56 @@ mod tests {
         assert_eq!(local.len(), 1);
         assert_eq!(local[0].secret, "AAA");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_failure_records_last_error() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-fail-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = AppState::new(root.join("store"));
+        state.vault = crate::auth::Vault::with_test_key(vec![5u8; 32]);
+        save_local(&state, &[], &BTreeMap::new()).unwrap();
+        let salt = [1u8; 16];
+        state.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "dir": root.join("missing-dir").join("sub"),
+                "salt": B64.encode(salt),
+                "m": 4096,
+                "t": 1,
+                "p": 1
+            }
+        }));
+        *state.sync.kek.lock().unwrap() =
+            Some(derive_kek("pass phrase", &salt, 4096, 1, 1).unwrap());
+        // 把目录位置指向一个文件，制造写入失败
+        let blocker = root.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        state.store.lock().unwrap().update_settings(&json!({
+            "sync": { "dir": blocker.display().to_string() }
+        }));
+        assert!(sync_now(&state).is_err());
+        let config = config_of(&state).unwrap();
+        assert!(!config
+            .get("lastError")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_conflicts_after_last_sync() {
+        let local = vec![account("a", 100, "LOCAL"), account("b", 100, "SAME")];
+        let remote = vec![account("a", 120, "REMOTE"), account("b", 120, "SAME")];
+        let conflicts = detect_conflicts(&local, &remote, 50);
+        assert_eq!(conflicts, vec!["a".to_string()]);
+        let none = detect_conflicts(&local, &remote, 150);
+        assert!(none.is_empty());
     }
 
     #[test]

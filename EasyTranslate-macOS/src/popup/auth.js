@@ -284,9 +284,14 @@ export function initAuth() {
       }
       syncBanner.hidden = false;
       if (info.unlocked) {
+        const suffix = info.lastError
+          ? ' · 上次失败，可重试'
+          : info.lastConflicts
+            ? ` · 合并 ${info.lastConflicts} 个冲突`
+            : '';
         syncText.textContent = info.lastSync
-          ? `Auth 同步已解锁 · 最近同步 ${new Date(info.lastSync).toLocaleTimeString()}`
-          : 'Auth 同步已解锁';
+          ? `Auth 同步已解锁 · 最近同步 ${new Date(info.lastSync).toLocaleTimeString()}${suffix}`
+          : `Auth 同步已解锁${suffix}`;
         syncAction.textContent = '立即同步';
       } else {
         syncText.textContent = 'Auth 同步已启用，输入同步口令后拉取/推送';
