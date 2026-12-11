@@ -235,7 +235,7 @@ pub fn run() {
                 let text = std::env::var("ET_SHOW_TEXT").ok();
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    std::thread::sleep(std::time::Duration::from_millis(1800));
                     let mut payload = json!({});
                     if let Some(tab) = tab {
                         payload["tab"] = json!(tab);
