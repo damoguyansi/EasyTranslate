@@ -448,17 +448,31 @@ fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
     let config = config_of(state)?;
     let last_sync = config.get("lastSync").and_then(Value::as_i64).unwrap_or(0);
     let remote = read_remote(&dir, &key)?;
-    let (merged, merged_tombstones, conflicts) = match remote {
+    let (mut merged, merged_tombstones, conflicts, pending) = match remote {
         Some(remote) => {
             let conflicts = detect_conflicts(&local, &remote.accounts, last_sync);
+            let pending = conflict_details(&local, &remote.accounts, &conflicts);
             let (merged, merged_tombstones) = merge(&local, &tombstones, &remote);
-            (merged, merged_tombstones, conflicts)
+            (merged, merged_tombstones, conflicts, pending)
         }
-        None => (local.clone(), tombstones.clone(), Vec::new()),
+        None => (local.clone(), tombstones.clone(), Vec::new(), Vec::new()),
     };
+    // 冲突账号先保留本机版本，等用户选择后再写入云端
+    for id in &conflicts {
+        if let Some(local_account) = local.iter().find(|item| &item.id == id) {
+            for slot in merged.iter_mut() {
+                if &slot.id == id {
+                    *slot = local_account.clone();
+                }
+            }
+        }
+    }
     if let Ok(mut store) = state.store.lock() {
         store.update_settings(&json!({
-            "sync": { "lastConflicts": conflicts }
+            "sync": {
+                "lastConflicts": conflicts,
+                "pendingConflicts": pending
+            }
         }));
         store.flush();
     }
@@ -502,6 +516,105 @@ pub fn spawn_push(app: tauri::AppHandle) {
 }
 
 /* ------------------------------ 命令 ------------------------------ */
+
+fn conflict_details(local: &[TotpAccount], remote: &[TotpAccount], ids: &[String]) -> Vec<Value> {
+    ids.iter()
+        .filter_map(|id| {
+            let local_account = local.iter().find(|item| &item.id == id)?;
+            let remote_account = remote.iter().find(|item| &item.id == id)?;
+            Some(json!({
+                "id": id,
+                "issuer": local_account.issuer,
+                "account": local_account.account,
+                "localTs": account_ts(local_account),
+                "remoteTs": account_ts(remote_account),
+                "local": local_account,
+                "remote": remote_account,
+            }))
+        })
+        .collect()
+}
+
+/// 列出待处理的冲突账号。
+#[tauri::command]
+pub fn sync_conflicts(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
+    let config = config_of(&state)?;
+    Ok(json!({
+        "conflicts": config.get("pendingConflicts").cloned().unwrap_or_else(|| json!([]))
+    }))
+}
+
+/// 解决单个冲突：choice = "local"（保留本机）或 "remote"（保留云端）。
+pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<Value> {
+    let config = config_of(state)?;
+    let dir = enabled_and_dir(&config).ok_or_else(|| "同步未启用".to_string())?;
+    let key = state
+        .sync
+        .kek
+        .lock()
+        .map_err(|_| "同步状态不可用".to_string())?
+        .clone()
+        .ok_or_else(|| "同步已锁定".to_string())?;
+    let _ = (&dir, &key);
+    let (mut local, tombstones) = load_local(state)?;
+    let pending_entry = config
+        .get("pendingConflicts")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .cloned();
+    let chosen_source = pending_entry
+        .as_ref()
+        .and_then(|entry| {
+            entry.get(if choice == "remote" {
+                "remote"
+            } else {
+                "local"
+            })
+        })
+        .cloned();
+    if let Some(source) = chosen_source {
+        let Ok(mut chosen) = serde_json::from_value::<TotpAccount>(source) else {
+            return Err("冲突数据损坏".to_string());
+        };
+        chosen.updated_at = Some(now_ms());
+        match local.iter_mut().find(|item| item.id == id) {
+            Some(entry) => *entry = chosen,
+            None => local.push(chosen),
+        }
+    } else if let Some(entry) = local.iter_mut().find(|item| item.id == id) {
+        entry.updated_at = Some(now_ms());
+    }
+    save_local(state, &local, &tombstones)?;
+    let pending: Vec<Value> = config
+        .get("pendingConflicts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| item.get("id").and_then(Value::as_str) != Some(id))
+        .collect();
+    if let Ok(mut store) = state.store.lock() {
+        store.update_settings(&json!({
+            "sync": { "pendingConflicts": pending }
+        }));
+        store.flush();
+    }
+    let result = sync_now(state)?;
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn sync_resolve(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    choice: String,
+) -> CmdResult<Value> {
+    resolve_conflict(&state, &id, &choice)
+}
 
 #[tauri::command]
 pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
@@ -701,7 +814,7 @@ mod tests {
         let result = sync_now(&state).unwrap();
         assert_eq!(result["accounts"], 1);
         assert!(sync_dir.join(SYNC_FILE).exists());
-        let remote = read_remote(&sync_dir, &key).unwrap().unwrap();
+        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
         assert_eq!(remote.accounts.len(), 1);
         assert_eq!(remote.accounts[0].secret, "AAA");
 
@@ -710,7 +823,7 @@ mod tests {
         save_local(&state, &more, &BTreeMap::new()).unwrap();
         let result = sync_now(&state).unwrap();
         assert_eq!(result["accounts"], 2);
-        let remote = read_remote(&sync_dir, &key).unwrap().unwrap();
+        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
         assert_eq!(remote.accounts.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -814,6 +927,91 @@ mod tests {
         assert_eq!(conflicts, vec!["a".to_string()]);
         let none = detect_conflicts(&local, &remote, 150);
         assert!(none.is_empty());
+    }
+
+    fn conflict_fixture(
+        root: &Path,
+        local_secret: &str,
+    ) -> (AppState, AppState, Zeroizing<Vec<u8>>) {
+        let sync_dir = root.join("cloud");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let salt = [4u8; 16];
+        let key = derive_kek("pass phrase", &salt, 4096, 1, 1).unwrap();
+
+        let mut device_a = AppState::new(root.join("store-a"));
+        device_a.vault = crate::auth::Vault::with_test_key(vec![9u8; 32]);
+        let remote_payload = SyncPayload {
+            v: 1,
+            updated_at: 1,
+            accounts: vec![account("a", 120, "REMOTE")],
+            tombstones: BTreeMap::new(),
+        };
+        write_remote(&sync_dir, &key, &remote_payload).unwrap();
+
+        let mut device_b = AppState::new(root.join("store-b"));
+        device_b.vault = crate::auth::Vault::with_test_key(vec![8u8; 32]);
+        save_local(
+            &device_b,
+            &[account("a", 100, local_secret)],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        device_b.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "dir": sync_dir.display().to_string(),
+                "salt": B64.encode(salt),
+                "m": 4096,
+                "t": 1,
+                "p": 1,
+                "lastSync": 0
+            }
+        }));
+        *device_b.sync.kek.lock().unwrap() = Some(key.clone());
+        (device_a, device_b, key)
+    }
+
+    #[test]
+    fn conflict_blocks_until_resolved() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-conflict-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let (_device_a, device_b, key) = conflict_fixture(&root, "LOCAL");
+        let sync_dir = root.join("cloud");
+
+        let result = sync_now(&device_b).unwrap();
+        assert_eq!(result["conflicts"], 1);
+        let (local, _) = load_local(&device_b).unwrap();
+        assert_eq!(local[0].secret, "LOCAL", "冲突账号应保留本机版本");
+
+        resolve_conflict(&device_b, "a", "remote").unwrap();
+        let (local, _) = load_local(&device_b).unwrap();
+        assert_eq!(local[0].secret, "REMOTE", "选择云端后应使用云端版本");
+        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
+        assert_eq!(remote.accounts[0].secret, "REMOTE");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conflict_resolve_local_wins() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-conflict-local-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let (_device_a, device_b, key) = conflict_fixture(&root, "LOCAL");
+        let sync_dir = root.join("cloud");
+        sync_now(&device_b).unwrap();
+        resolve_conflict(&device_b, "a", "local").unwrap();
+        let (local, _) = load_local(&device_b).unwrap();
+        assert_eq!(local[0].secret, "LOCAL");
+        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
+        assert_eq!(remote.accounts[0].secret, "LOCAL", "保留本机后应推送到云端");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

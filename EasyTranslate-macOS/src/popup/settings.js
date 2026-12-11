@@ -171,6 +171,7 @@ export function initSettings() {
       ? new Date(syncInfo.lastSync).toLocaleString()
       : '—';
     if (syncInfo.remember) $('#syncState').textContent += ' · 已记住此设备';
+    $('#syncConflictRow').hidden = !(syncInfo.lastConflicts > 0);
     const errorEl = $('#syncError');
     if (errorEl) {
       if (syncInfo.lastError) {
@@ -251,6 +252,47 @@ export function initSettings() {
     } catch (error) {
       toast(String(error.message || error), 'error');
     }
+  });
+
+
+  $('#syncResolve').addEventListener('click', async () => {
+    try {
+      const data = await api.invoke('sync_conflicts');
+      const conflicts = data?.conflicts || [];
+      if (!conflicts.length) return toast('没有待处理的冲突');
+      const body = document.createElement('div');
+      body.className = 'home-picker';
+      for (const item of conflicts) {
+        const row = document.createElement('div');
+        row.className = 'home-picker-row';
+        row.innerHTML = `<span>${item.issuer || item.id}<small class="muted"> · 本机/云端都改过</small></span>`;
+        const actions = document.createElement('div');
+        actions.style.display = 'flex';
+        actions.style.gap = '6px';
+        for (const choice of ['local', 'remote']) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'btn sm';
+          button.textContent = choice === 'local' ? '保留本机' : '保留云端';
+          button.addEventListener('click', async () => {
+            try {
+              await api.invoke('sync_resolve', { id: item.id, choice });
+              row.innerHTML = `<span>${item.issuer || item.id}<small class="muted"> · 已处理</small></span>`;
+              await refreshSync();
+            } catch (error) {
+              toast(String(error.message || error), 'error');
+            }
+          });
+          actions.append(button);
+        }
+        row.append(actions);
+        body.append(row);
+      }
+      openDialog({ title: '处理同步冲突', body, okText: '关闭', onOk: () => true });
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+    return undefined;
   });
 
   sync();

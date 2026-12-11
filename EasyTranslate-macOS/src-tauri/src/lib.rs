@@ -318,6 +318,8 @@ pub fn run() {
             sync::sync_unlock,
             sync::sync_restore,
             sync::sync_run,
+            sync::sync_conflicts,
+            sync::sync_resolve,
             auth_commands::auth_tick,
             auth_commands::auth_add_manual,
             auth_commands::auth_add_payload,

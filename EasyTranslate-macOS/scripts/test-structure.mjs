@@ -122,6 +122,8 @@ test('Auth 加密同步后端与设置入口', () => {
   assert.ok(sync.includes('detect_conflicts'), '缺少冲突检测');
   assert.ok(sync.includes('lastConflicts'), '缺少冲突记录');
   assert.ok(read('src/popup/settings.js').includes('lastError'), '设置页未展示同步失败');
+  assert.ok(sync.includes('sync_resolve'), '缺少冲突解决命令');
+  assert.ok(read('src/popup/settings.js').includes('sync_resolve'), '设置页缺少冲突处理');
 });
 
 test('首页可编辑与窗口圆角', () => {
