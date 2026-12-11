@@ -197,8 +197,13 @@ pub fn run() {
                     let size = (display.width, display.height);
                     let scale = display.scale;
                     let frame = std::sync::Arc::new(frame);
-                    let preset = Some((200.0, (size.1 - 600.0).max(0.0), 600.0, 400.0));
-                    let preset_shapes = vec![
+                    let test_mode = std::env::var_os("ET_NATIVE_OVERLAY_TEST").is_some();
+                    let preset = if test_mode {
+                        Some((200.0, (size.1 - 600.0).max(0.0), 600.0, 400.0))
+                    } else {
+                        None
+                    };
+                    let preset_shapes = if test_mode { vec![
                         et_macos::overlay::NativeShape::Rect {
                             x: 260.0,
                             y: 560.0,
@@ -217,7 +222,10 @@ pub fn run() {
                                 .collect(),
                             size: 18.0,
                         },
-                    ];
+                    ]
+                    } else {
+                        Vec::new()
+                    };
                     let copy_frame = frame.clone();
                     let _ = handle.run_on_main_thread(move || {
                         let on_copy = Box::new(

@@ -3,15 +3,13 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSBackingStoreType, NSBezierPath, NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent,
-    NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSScreen,
-    NSStringDrawing, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSImage, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_image_io::CGImageSource;
 
 /// 覆盖层标注（视图坐标，左下原点）。
@@ -294,34 +292,6 @@ define_class!(
                 path.setLineWidth(1.5);
                 path.stroke();
 
-                // 选区尺寸提示
-                let font = NSFont::systemFontOfSize(11.0);
-                let white = NSColor::whiteColor();
-                let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-                let objects = [
-                    unsafe { &*(&*font as *const NSFont as *const AnyObject) },
-                    unsafe { &*(&*white as *const NSColor as *const AnyObject) },
-                ];
-                let attributes: Retained<NSDictionary<NSString, AnyObject>> =
-                    NSDictionary::from_slices(&keys, &objects);
-                let label = NSString::from_str(&format!(
-                    "{} × {}",
-                    selection.size.width.round(),
-                    selection.size.height.round()
-                ));
-                let text_size = unsafe { label.sizeWithAttributes(Some(&attributes)) };
-                let label_rect = NSRect::new(
-                    NSPoint::new(selection.origin.x + 6.0, selection.origin.y + 6.0),
-                    NSSize::new(text_size.width + 8.0, text_size.height + 4.0),
-                );
-                NSColor::colorWithWhite_alpha(0.0, 0.6).setFill();
-                NSBezierPath::fillRect(label_rect);
-                unsafe {
-                    label.drawAtPoint_withAttributes(
-                        NSPoint::new(label_rect.origin.x + 4.0, label_rect.origin.y + 2.0),
-                        Some(&attributes),
-                    );
-                }
             }
             for shape in self.ivars().shapes.borrow().iter() {
                 stroke_shape(shape);
