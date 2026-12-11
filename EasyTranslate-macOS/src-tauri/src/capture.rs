@@ -122,6 +122,124 @@ fn overlay_window(app: &AppHandle) -> CmdResult<tauri::WebviewWindow> {
     Ok(window)
 }
 
+/// 原生覆盖层截图（实验）：抓屏后交给 AppKit 覆盖层，复制结果到剪贴板。
+fn show_native_capture(
+    app: &AppHandle,
+    display: &DisplayInfo,
+    frame: std::sync::Arc<Frame>,
+) -> CmdResult<()> {
+    let png = screen::encode_png(&frame.rgba, frame.width, frame.height)?;
+    let scale = display.scale;
+    let width = display.width;
+    let height = display.height;
+    let copy_app = app.clone();
+    let cancel_app = app.clone();
+    let copy_frame = frame.clone();
+    app.run_on_main_thread(move || {
+        let on_copy = Box::new(
+            move |x: f64,
+                  y: f64,
+                  w: f64,
+                  h: f64,
+                  native_shapes: Vec<et_macos::overlay::NativeShape>| {
+                let selection = et_macos::annotate::Selection { x, y, w, h };
+                let shapes = convert_native_shapes(native_shapes);
+                if let Ok(composed) =
+                    et_macos::annotate::compose(&copy_frame, selection, scale, &shapes)
+                {
+                    if let Ok(png) =
+                        screen::encode_png(&composed.rgba, composed.width, composed.height)
+                    {
+                        et_macos::pasteboard::write_png(&png);
+                    }
+                }
+                if let Some(state) = copy_app.try_state::<AppState>() {
+                    state.capture.busy.store(false, Ordering::SeqCst);
+                }
+                et_macos::overlay::close_all();
+            },
+        );
+        let on_cancel = Box::new(move || {
+            if let Some(state) = cancel_app.try_state::<AppState>() {
+                state.capture.busy.store(false, Ordering::SeqCst);
+            }
+            et_macos::overlay::close_all();
+        });
+        let config = et_macos::overlay::OverlayConfig {
+            png: &png,
+            screen_x: 0.0,
+            screen_y: 0.0,
+            width,
+            height,
+            preset: None,
+            preset_shapes: Vec::new(),
+            initial_mouse: None,
+        };
+        if let Err(error) = et_macos::overlay::show(config, on_copy, on_cancel) {
+            tracing::warn!(%error, "原生覆盖层创建失败");
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn convert_native_shapes(
+    shapes: Vec<et_macos::overlay::NativeShape>,
+) -> Vec<et_macos::annotate::Shape> {
+    shapes
+        .into_iter()
+        .map(|shape| match shape {
+            et_macos::overlay::NativeShape::Rect { x, y, w, h } => {
+                et_macos::annotate::Shape::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color: "#0a84ff".to_string(),
+                    size: 3.0,
+                }
+            }
+            et_macos::overlay::NativeShape::Ellipse { x, y, w, h } => {
+                et_macos::annotate::Shape::Ellipse {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color: "#0a84ff".to_string(),
+                    size: 3.0,
+                }
+            }
+            et_macos::overlay::NativeShape::Arrow { x1, y1, x2, y2 } => {
+                et_macos::annotate::Shape::Arrow {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    color: "#0a84ff".to_string(),
+                    size: 3.0,
+                }
+            }
+            et_macos::overlay::NativeShape::Pen { pts } => et_macos::annotate::Shape::Pen {
+                pts: pts
+                    .into_iter()
+                    .map(|(x, y)| et_macos::annotate::Point { x, y })
+                    .collect(),
+                color: "#0a84ff".to_string(),
+                size: 3.0,
+            },
+            et_macos::overlay::NativeShape::Mosaic { pts, size } => {
+                et_macos::annotate::Shape::Mosaic {
+                    pts: pts
+                        .into_iter()
+                        .map(|(x, y)| et_macos::annotate::Point { x, y })
+                        .collect(),
+                    color: String::new(),
+                    size,
+                }
+            }
+        })
+        .collect()
+}
+
 /// 开始截图：抓取鼠标所在显示器并准备覆盖层。
 pub async fn start(app: &AppHandle, mode: &str) -> CmdResult<Value> {
     tracing::info!(mode, "capture start");
@@ -177,6 +295,15 @@ pub async fn start(app: &AppHandle, mode: &str) -> CmdResult<Value> {
             return Err(error);
         }
     };
+
+    if std::env::var_os("ET_NATIVE_CAPTURE").is_some() {
+        let frame = std::sync::Arc::new(frame);
+        if let Err(error) = show_native_capture(app, &display, frame) {
+            state.capture.busy.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+        return Ok(json!({ "native": true }));
+    }
 
     let id = state.capture.next.fetch_add(1, Ordering::SeqCst);
     let pid = std::process::id() as i32;

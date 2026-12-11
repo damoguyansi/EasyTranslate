@@ -130,6 +130,8 @@ test('截图覆盖层：OCR 入口与双层画布', () => {
   assert.ok(overlay.includes('draw_icon'), '缺少工具条图标绘制');
   assert.ok(overlay.includes('mouseMoved') || overlay.includes('mouse_moved'), '缺少放大镜鼠标跟踪');
   assert.ok(overlay.includes('setAcceptsMouseMovedEvents'), '缺少鼠标移动事件接收');
+  assert.ok(commands.includes('ET_NATIVE_CAPTURE'), '缺少原生截图开关');
+  assert.ok(commands.includes('show_native_capture'), '缺少原生截图流程');
   assert.ok(read('src-tauri/src/lib.rs').includes('ET_NATIVE_OVERLAY'), '缺少原生覆盖层实验开关');
   assert.ok(read('src-tauri/crates/et-macos/src/pin.rs').includes('PinView'), '缺少原生钉图视图');
   assert.ok(capture.includes('fromWindow'), '未区分窗口/框选');
