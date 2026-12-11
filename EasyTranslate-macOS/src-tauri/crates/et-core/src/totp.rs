@@ -27,6 +27,9 @@ pub struct TotpAccount {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
+    /// 同步用最后修改时间（毫秒），不参与 UI 展示。
+    #[serde(rename = "_ts", default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +149,7 @@ fn build_account(input: AccountInput) -> CoreResult<TotpAccount> {
         period,
         created_at: crate::codec::now_millis(),
         remark: None,
+        updated_at: None,
     })
 }
 
@@ -503,6 +507,7 @@ mod tests {
             period: 30,
             created_at: 0,
             remark: None,
+            updated_at: None,
         };
         assert_eq!(generate_totp(&account, 59_000).unwrap(), "94287082");
         assert_eq!(

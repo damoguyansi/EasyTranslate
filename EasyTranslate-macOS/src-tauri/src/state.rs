@@ -4,6 +4,7 @@ use crate::auth::Vault;
 use crate::capture::CaptureManager;
 use crate::drag::DragSession;
 use crate::store::Store;
+use crate::sync::SyncState;
 use et_core::dictionary::DictionaryCache;
 use et_core::translator::TranslationCache;
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ pub struct AppState {
     pub capture: CaptureManager,
     /// 最近一次工作台打开载荷，供页面加载后拉取（避免事件早于页面就绪）
     pub workspace_payload: Mutex<Option<serde_json::Value>>,
+    pub sync: SyncState,
 }
 
 impl AppState {
@@ -45,6 +47,7 @@ impl AppState {
             translate_generation: AtomicU64::new(0),
             capture: CaptureManager::new(),
             workspace_payload: Mutex::new(None),
+            sync: SyncState::default(),
         }
     }
 

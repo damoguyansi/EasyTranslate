@@ -211,6 +211,17 @@
           </div>
           <p class="hint">点击后按下新的组合键 · Esc 取消 · Delete 清除</p>
 
+          <div class="group-title">数据同步</div>
+          <div class="card group" id="syncGroup">
+            <div class="row"><span class="label"><i class="tile" style="--c:#30b0c7" data-icon="refresh"></i><span>Auth 加密同步<small id="syncState">未启用</small></span></span><span class="perm" id="syncBadge"></span></div>
+            <div class="row"><span class="label"><i class="tile" style="--c:#8e8e93" data-icon="file"></i><span>同步目录<small id="syncDir">—</small></span></span><button class="btn ghost sm" id="syncPick">选择</button></div>
+            <div class="row"><span class="label"><i class="tile" style="--c:#34c759" data-icon="clock"></i><span>最近同步<small id="syncLast">—</small></span></span></div>
+            <div class="row"><span class="label"><i class="tile" style="--c:#0a84ff" data-icon="lock"></i><span>同步口令<small>仅本机内存缓存</small></span></span>
+              <div style="display:flex;gap:6px"><button class="btn ghost sm" id="syncUnlock">解锁</button><button class="btn ghost sm" id="syncRun">立即同步</button><button class="btn ghost sm danger" id="syncOff">关闭</button></div>
+            </div>
+            <p class="hint">文件使用口令派生密钥（Argon2id）加密，云端只存密文；忘记口令无法恢复。</p>
+          </div>
+
           <div class="group-title">权限</div>
           <div class="card group">
             <div class="row"><span class="label"><i class="tile" style="--c:#ff453a" data-icon="monitor"></i><span>屏幕录制<small>截图需要</small></span></span><span class="perm" id="permScreen"></span></div>

@@ -1,6 +1,6 @@
 // 设置视图：开机启动、外观、翻译偏好、快捷键录制、权限状态
 import { api } from '../ui/api.js';
-import { $, $$, toast } from '../ui/dom.js';
+import { $, $$, toast, openDialog, confirmDialog } from '../ui/dom.js';
 import { LANGUAGES } from '../core/language.js';
 import { state, saveSettings } from './state.js';
 import { eventToAccelerator, formatAccelerator } from './accelerator.js';
@@ -124,11 +124,125 @@ export function initSettings() {
     renderShortcuts();
   }
 
+
+  /* Auth 加密同步 */
+  let syncInfo = null;
+  const syncPassphrase = (title, okText, action) => {
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
+      <p class="hint">至少 8 位；忘记口令将无法恢复同步数据</p>`;
+    openDialog({
+      title,
+      body,
+      okText,
+      onOk: async () => {
+        const passphrase = body.querySelector('[data-pass]').value;
+        if (passphrase.trim().length < 8) {
+          toast('同步口令至少 8 位', 'error');
+          return false;
+        }
+        try {
+          await action(passphrase);
+          await refreshSync();
+        } catch (error) {
+          toast(String(error.message || error), 'error');
+          return false;
+        }
+        return true;
+      }
+    });
+  };
+
+  async function refreshSync() {
+    try {
+      syncInfo = await api.invoke('sync_status');
+    } catch {
+      syncInfo = null;
+    }
+    if (!syncInfo) return;
+    $('#syncState').textContent = !syncInfo.enabled
+      ? '未启用'
+      : syncInfo.unlocked
+        ? '已启用 · 已解锁'
+        : '已启用 · 已锁定';
+    $('#syncBadge').textContent = syncInfo.enabled ? (syncInfo.unlocked ? '●' : '🔒') : '';
+    $('#syncDir').textContent = syncInfo.dir || '—';
+    $('#syncLast').textContent = syncInfo.lastSync
+      ? new Date(syncInfo.lastSync).toLocaleString()
+      : '—';
+  }
+
+  $('#syncPick').addEventListener('click', async () => {
+    if (syncInfo?.enabled) {
+      toast('同步已启用；更换目录请先关闭同步');
+      return;
+    }
+    const dir = await api.invoke('sync_pick_dir').catch(() => null);
+    if (!dir) return;
+    const body = document.createElement('div');
+    body.innerHTML = `<p class="hint" style="word-break:break-all">${dir}</p>
+      <label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
+      <p class="hint">至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
+    openDialog({
+      title: '启用 Auth 加密同步',
+      body,
+      okText: '启用',
+      onOk: async () => {
+        const passphrase = body.querySelector('[data-pass]').value;
+        if (passphrase.trim().length < 8) {
+          toast('同步口令至少 8 位', 'error');
+          return false;
+        }
+        try {
+          await api.invoke('sync_enable', { dir, passphrase });
+          toast('同步已启用');
+          await refreshSync();
+        } catch (error) {
+          toast(String(error.message || error), 'error');
+          return false;
+        }
+        return true;
+      }
+    });
+  });
+
+  $('#syncUnlock').addEventListener('click', () => {
+    if (!syncInfo?.enabled) return toast('请先启用同步');
+    syncPassphrase('解锁同步', '解锁', (passphrase) => api.invoke('sync_unlock', { passphrase }));
+  });
+
+  $('#syncRun').addEventListener('click', async () => {
+    if (!syncInfo?.enabled) return toast('请先启用同步');
+    try {
+      const result = await api.invoke('sync_run');
+      toast(`已同步 ${result.accounts} 个账号`);
+      await refreshSync();
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+    return undefined;
+  });
+
+  $('#syncOff').addEventListener('click', async () => {
+    if (!syncInfo?.enabled) return;
+    const ok = await confirmDialog('关闭同步？', '关闭后云端密文仍保留，但本机不再自动同步。');
+    if (!ok) return;
+    try {
+      await api.invoke('sync_disable');
+      toast('同步已关闭');
+      await refreshSync();
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+  });
+
   sync();
+  refreshSync();
   return {
     onShow() {
       sync();
       refreshPerms();
+      refreshSync();
     },
     onHide: stopRecording,
     focus() {}

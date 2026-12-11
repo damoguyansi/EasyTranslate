@@ -11,6 +11,7 @@ pub mod selftest;
 mod shortcuts;
 mod state;
 mod store;
+mod sync;
 mod tools;
 mod translate;
 mod tray;
@@ -310,6 +311,12 @@ pub fn run() {
             tools::json_flatten,
             tools::json_unflatten,
             auth_commands::auth_list,
+            sync::sync_status,
+            sync::sync_pick_dir,
+            sync::sync_enable,
+            sync::sync_disable,
+            sync::sync_unlock,
+            sync::sync_run,
             auth_commands::auth_tick,
             auth_commands::auth_add_manual,
             auth_commands::auth_add_payload,

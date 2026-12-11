@@ -31,10 +31,15 @@ fn read_raw(state: &AppState) -> Result<Option<Value>, String> {
     Ok(store.vault())
 }
 
-fn persist(state: &AppState, accounts: &[TotpAccount]) -> CmdResult<()> {
-    let vault_json = state.vault.save(accounts)?;
+fn persist(app: &AppHandle, state: &AppState, accounts: &[TotpAccount]) -> CmdResult<()> {
+    let mut stamped = accounts.to_vec();
+    crate::sync::prepare_local_change(state, &mut stamped);
+    let vault_json = state.vault.save(&stamped)?;
     let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
     store.set_vault(vault_json);
+    store.flush();
+    drop(store);
+    crate::sync::spawn_push(app.clone());
     Ok(())
 }
 
@@ -42,8 +47,11 @@ fn load_accounts(state: &AppState) -> CmdResult<(Vec<TotpAccount>, bool)> {
     let raw = read_raw(state)?;
     let (accounts, migrated) = state.vault.load(raw.as_ref())?;
     if migrated {
-        // 首次把 Electron v10 数据转为 AES-GCM 存储
-        persist(state, &accounts)?;
+        // 首次把 Electron v10 数据转为 AES-GCM 存储（迁移不触发云端同步）
+        let vault_json = state.vault.save(&accounts)?;
+        let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
+        store.set_vault(vault_json);
+        store.flush();
     }
     Ok((accounts, migrated))
 }
@@ -95,26 +103,35 @@ fn input_from_value(fields: &Value) -> AccountInput {
 }
 
 #[tauri::command]
-pub fn auth_add_manual(state: State<'_, AppState>, fields: Value) -> CmdResult<Value> {
+pub fn auth_add_manual(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fields: Value,
+) -> CmdResult<Value> {
     let (accounts, _) = load_accounts(&state)?;
     let account = totp::create_manual_account(input_from_value(&fields)).map_err(|e| e.message)?;
     let merged = totp::merge_accounts(&accounts, vec![account]);
-    persist(&state, &merged)?;
+    persist(&app, &state, &merged)?;
     Ok(json!({ "accounts": metadata(&merged) }))
 }
 
 #[tauri::command]
-pub fn auth_add_payload(state: State<'_, AppState>, text: String) -> CmdResult<Value> {
+pub fn auth_add_payload(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> CmdResult<Value> {
     let incoming = totp::parse_auth_payload(&text).map_err(|e| e.message)?;
     let imported = incoming.len();
     let (accounts, _) = load_accounts(&state)?;
     let merged = totp::merge_accounts(&accounts, incoming);
-    persist(&state, &merged)?;
+    persist(&app, &state, &merged)?;
     Ok(json!({ "accounts": metadata(&merged), "imported": imported }))
 }
 
 #[tauri::command]
 pub fn auth_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     issuer: Option<String>,
@@ -142,23 +159,27 @@ pub fn auth_update(
             Some(normalized)
         };
     }
-    persist(&state, &accounts)?;
+    persist(&app, &state, &accounts)?;
     Ok(json!({ "accounts": metadata(&accounts) }))
 }
 
 #[tauri::command]
-pub fn auth_remove(state: State<'_, AppState>, id: String) -> CmdResult<Value> {
+pub fn auth_remove(app: AppHandle, state: State<'_, AppState>, id: String) -> CmdResult<Value> {
     let (accounts, _) = load_accounts(&state)?;
     let filtered: Vec<TotpAccount> = accounts.into_iter().filter(|a| a.id != id).collect();
-    persist(&state, &filtered)?;
+    persist(&app, &state, &filtered)?;
     Ok(json!({ "accounts": metadata(&filtered) }))
 }
 
 #[tauri::command]
-pub fn auth_reorder(state: State<'_, AppState>, ids: Vec<String>) -> CmdResult<Value> {
+pub fn auth_reorder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> CmdResult<Value> {
     let (accounts, _) = load_accounts(&state)?;
     let reordered = totp::reorder_accounts(&accounts, &ids);
-    persist(&state, &reordered)?;
+    persist(&app, &state, &reordered)?;
     Ok(json!({ "accounts": metadata(&reordered) }))
 }
 
@@ -174,7 +195,7 @@ pub fn auth_paste(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Value
     let imported = incoming.len();
     let (accounts, _) = load_accounts(&state)?;
     let merged = totp::merge_accounts(&accounts, incoming);
-    persist(&state, &merged)?;
+    persist(&app, &state, &merged)?;
     Ok(json!({ "accounts": metadata(&merged), "imported": imported }))
 }
 

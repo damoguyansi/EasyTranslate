@@ -105,6 +105,17 @@ test('版本号三处一致', () => {
   assert.match(cargo, /version = "4\.0\.0"/);
 });
 
+test('Auth 加密同步后端与设置入口', () => {
+  const sync = read('src-tauri/src/sync.rs');
+  assert.ok(sync.includes('Argon2id'), '缺少 Argon2id 派生');
+  assert.ok(sync.includes('Aes256Gcm'), '缺少 AES-256-GCM');
+  assert.ok(sync.includes('tombstones'), '缺少删除墓碑合并');
+  assert.ok(read('src-tauri/src/lib.rs').includes('sync::sync_run'), '缺少同步命令注册');
+  assert.ok(read('src-tauri/src/auth_commands.rs').includes('spawn_push'), 'Auth 改动未触发同步');
+  assert.ok(read('src/popup/index.html').includes('数据同步'), '设置页缺少同步入口');
+  assert.ok(read('src/popup/settings.js').includes('sync_enable'), '设置页缺少启用逻辑');
+});
+
 test('首页可编辑与窗口圆角', () => {
   assert.ok(existsSync(join(root, 'src/app/home.js')), '缺少首页布局模块');
   const home = read('src/app/home.js');

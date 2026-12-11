@@ -22,6 +22,13 @@ pub struct Vault {
 }
 
 impl Vault {
+    #[cfg(test)]
+    pub fn with_test_key(key: Vec<u8>) -> Self {
+        let vault = Self::new();
+        *vault.key.lock().unwrap() = Some(Zeroizing::new(key));
+        vault
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -178,6 +185,7 @@ mod tests {
             period: 30,
             created_at: 1,
             remark: Some("工作".to_string()),
+            updated_at: None,
         }
     }
 
