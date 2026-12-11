@@ -132,6 +132,8 @@ test('首页可编辑与窗口圆角', () => {
   assert.ok(home.includes('normalizeHomeTabs'));
   assert.ok(home.includes('tab-overflow'));
   assert.ok(home.includes('home:edit'));
+  assert.ok(home.includes('visibleOrder() : null'), '保存顺序必须先于 DOM 重排读取');
+  assert.ok(read('src/popup/main.js').includes('__etHomeTest'), '缺少首页编辑运行态自检');
   const main = read('src/popup/main.js');
   assert.ok(main.includes('initHome'));
   assert.ok(read('src-tauri/src/store.rs').includes('homeTabs'));

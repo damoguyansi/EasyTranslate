@@ -225,6 +225,17 @@ pub fn run() {
                 });
             }
 
+            // 开发自检：ET_HOME_AUTOTEST=1 在真实 WebView 中验证首页编辑与持久化
+            if std::env::var_os("ET_HOME_AUTOTEST").is_some() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2600));
+                    if let Some(window) = handle.get_webview_window("popup") {
+                        let _ = window.eval("window.__etHomeTest && window.__etHomeTest()");
+                    }
+                });
+            }
+
             // 开发自检：ET_SHOW_POPUP=1 启动后自动弹出，便于验证窗口/拖动/标签
             if let Ok(value) = std::env::var("ET_SHOW_POPUP") {
                 let tab = if value.is_empty() || value == "1" {

@@ -98,6 +98,36 @@ async function boot() {
   });
   rebuildTabs();
 
+  // 开发自检：在真实 WebView 中执行一次首页编辑/持久化验证，然后恢复原顺序
+  window.__etHomeTest = async () => {
+    const original = home.order().slice();
+    const report = (payload) =>
+      api.invoke('app:log', `HOME_TEST ${JSON.stringify(payload)}`).catch(() => {});
+    if (original.length < 2) {
+      await report({ ok: true, skipped: 'single-tab' });
+      return;
+    }
+    try {
+      home.enterEdit();
+      const container = $('#tabs');
+      const tabs = [...container.querySelectorAll('button[data-tab]')].filter((b) => !b.hidden);
+      container.insertBefore(tabs[tabs.length - 1], tabs[0]);
+      const expected = [...container.querySelectorAll('button[data-tab]')]
+        .filter((b) => !b.hidden)
+        .map((b) => b.dataset.tab);
+      container.querySelector('.tab-done').click();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const res = await api.invoke('settings:get');
+      const saved = res?.settings?.homeTabs || [];
+      await report({ ok: JSON.stringify(saved) === JSON.stringify(expected), saved, expected });
+    } catch (error) {
+      await report({ ok: false, error: String(error?.message || error) });
+    } finally {
+      await api.invoke('settings:set', { homeTabs: original }).catch(() => {});
+      window.setTimeout(() => location.reload(), 300);
+    }
+  };
+
   $('#tabs').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-tab]');
     if (button) switchTab(button.dataset.tab);

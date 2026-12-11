@@ -80,8 +80,8 @@ export function initHome({ container, settings, onChange }) {
     }
   }
 
-  async function persist() {
-    const next = visibleOrder();
+  async function persist(explicit) {
+    const next = explicit?.length ? explicit : visibleOrder();
     if (!next.length) return;
     order = next;
     try {
@@ -101,10 +101,12 @@ export function initHome({ container, settings, onChange }) {
 
   function exitEdit(save) {
     if (!editing) return;
+    // 必须在 layout() 重排 DOM 之前读取用户拖拽后的顺序
+    const next = save ? visibleOrder() : null;
     editing = false;
     container.removeAttribute('data-no-drag');
     layout();
-    if (save) persist();
+    if (next?.length) persist(next);
   }
 
   function openMore() {
