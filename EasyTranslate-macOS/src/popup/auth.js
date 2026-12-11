@@ -262,6 +262,95 @@ export function initAuth() {
     addFromClipboard();
   });
 
+  // Auth 同步状态条：解锁 / 立即同步 / 自动拉取
+  const syncBanner = $('#authSync');
+  const syncText = $('#authSyncText');
+  const syncAction = $('#authSyncAction');
+  let lastPull = 0;
+
+  async function refreshSyncBanner() {
+    if (!syncBanner) return;
+    try {
+      const info = await api.invoke('sync_status');
+      if (!info?.enabled) {
+        syncBanner.hidden = true;
+        return;
+      }
+      syncBanner.hidden = false;
+      if (info.unlocked) {
+        syncText.textContent = info.lastSync
+          ? `Auth 同步已解锁 · 最近同步 ${new Date(info.lastSync).toLocaleTimeString()}`
+          : 'Auth 同步已解锁';
+        syncAction.textContent = '立即同步';
+      } else {
+        syncText.textContent = 'Auth 同步已启用，输入同步口令后拉取/推送';
+        syncAction.textContent = '解锁';
+      }
+    } catch {
+      syncBanner.hidden = true;
+    }
+  }
+
+  async function unlockSync() {
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
+      <p class="hint">口令仅用于本机派生密钥，不会上传</p>`;
+    openDialog({
+      title: '解锁 Auth 同步',
+      body,
+      okText: '解锁',
+      onOk: async () => {
+        const passphrase = body.querySelector('[data-pass]').value;
+        if (!passphrase) return false;
+        try {
+          await api.invoke('sync_unlock', { passphrase });
+          await load();
+          await refreshSyncBanner();
+          toast('已解锁并同步');
+        } catch (error) {
+          toast(String(error.message || error), 'error');
+          return false;
+        }
+        return true;
+      }
+    });
+  }
+
+  syncAction?.addEventListener('click', async () => {
+    try {
+      const info = await api.invoke('sync_status');
+      if (!info.unlocked) return unlockSync();
+      const result = await api.invoke('sync_run');
+      await load();
+      await refreshSyncBanner();
+      toast(`已同步 ${result.accounts} 个账号`);
+    } catch (error) {
+      toast(String(error.message || error), 'error');
+    }
+    return undefined;
+  });
+
+  async function autoPullSync() {
+    try {
+      const info = await api.invoke('sync_status');
+      if (!info?.enabled || !info.unlocked) return;
+      if (Date.now() - lastPull < 60000) return;
+      lastPull = Date.now();
+      await api.invoke('sync_run');
+      await load();
+      await refreshSyncBanner();
+    } catch {
+      // 网络目录不可用时静默失败，下次再试
+    }
+  }
+
+  api.on('sync:changed', () => {
+    refreshSyncBanner();
+  });
+  api.on('sync:error', (payload = {}) => {
+    if (payload.message) toast(`同步失败：${payload.message}`, 'error');
+  });
+
   // 延迟到首次真正显示 Auth 视图再读钥匙串：避免启动预热就弹系统授权
   let everShown = false;
 
@@ -282,6 +371,8 @@ export function initAuth() {
   api.on('popup:shown', () => {
     everShown = true;
     startIfVisibleAuth();
+    refreshSyncBanner();
+    autoPullSync();
   });
   document.addEventListener('visibilitychange', startIfVisibleAuth);
 
@@ -289,6 +380,8 @@ export function initAuth() {
     focus: () => {},
     onShow() {
       start();
+      refreshSyncBanner();
+      autoPullSync();
     },
     onHide() {
       clearInterval(timer);

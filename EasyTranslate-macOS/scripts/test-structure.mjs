@@ -41,7 +41,7 @@ const legacy = legacyMap();
 // Rust 侧主动推送给前端的事件（不属于命令）
 const EVENTS = new Set([
   'popup:shown', 'popup:hidden', 'settings:changed', 'workspace:open', 'workspace:file',
-  'capture:open', 'capture:windows', 'capture:reset', 'capture:done', 'pin:image', 'auth:qr', 'migration:notice'
+  'capture:open', 'capture:windows', 'capture:reset', 'capture:done', 'pin:image', 'auth:qr', 'migration:notice', 'sync:changed', 'sync:error'
 ]);
 
 test('每个 Rust 命令都可被前端调用或明确保留', () => {
@@ -114,6 +114,8 @@ test('Auth 加密同步后端与设置入口', () => {
   assert.ok(read('src-tauri/src/auth_commands.rs').includes('spawn_push'), 'Auth 改动未触发同步');
   assert.ok(read('src/popup/index.html').includes('数据同步'), '设置页缺少同步入口');
   assert.ok(read('src/popup/settings.js').includes('sync_enable'), '设置页缺少启用逻辑');
+  assert.ok(read('src/popup/auth.js').includes('sync_unlock'), 'Auth 页缺少解锁入口');
+  assert.ok(read('src/popup/auth.js').includes('autoPullSync'), '缺少自动拉取');
 });
 
 test('首页可编辑与窗口圆角', () => {

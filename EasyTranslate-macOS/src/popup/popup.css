@@ -330,3 +330,12 @@ button.phon:hover { background: var(--accent-soft); color: var(--accent); }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 6px 2px; border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
 }
+
+/* Auth 同步状态条 */
+.sync-banner {
+  display: flex; align-items: center; gap: 8px; margin: 0 10px 6px;
+  padding: 6px 10px; border-radius: 9px; font-size: 11.5px; color: var(--text-2);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.sync-banner[hidden] { display: none; }
+.sync-banner span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

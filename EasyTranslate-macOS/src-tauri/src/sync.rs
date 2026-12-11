@@ -465,8 +465,9 @@ pub fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn sync_unlock(state: tauri::State<'_, AppState>, passphrase: String) -> CmdResult<()> {
-    unlock(&state, &passphrase)
+pub fn sync_unlock(state: tauri::State<'_, AppState>, passphrase: String) -> CmdResult<Value> {
+    unlock(&state, &passphrase)?;
+    sync_now(&state)
 }
 
 #[tauri::command]
@@ -563,6 +564,57 @@ mod tests {
         assert_eq!(result["accounts"], 2);
         let remote = read_remote(&sync_dir, &key).unwrap().unwrap();
         assert_eq!(remote.accounts.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_then_sync_pulls_remote() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-pull-{stamp}"));
+        let sync_dir = root.join("cloud");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let passphrase = "correct horse battery";
+        let salt = [3u8; 16];
+        let key = derive_kek(passphrase, &salt, 4096, 1, 1).unwrap();
+
+        let mut device_a = AppState::new(root.join("store-a"));
+        device_a.vault = crate::auth::Vault::with_test_key(vec![1u8; 32]);
+        let accounts = vec![account("a", 100, "AAA")];
+        save_local(&device_a, &accounts, &BTreeMap::new()).unwrap();
+        device_a.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "dir": sync_dir.display().to_string(),
+                "salt": B64.encode(salt),
+                "m": 4096,
+                "t": 1,
+                "p": 1
+            }
+        }));
+        *device_a.sync.kek.lock().unwrap() = Some(key.clone());
+        sync_now(&device_a).unwrap();
+
+        let mut device_b = AppState::new(root.join("store-b"));
+        device_b.vault = crate::auth::Vault::with_test_key(vec![2u8; 32]);
+        save_local(&device_b, &[], &BTreeMap::new()).unwrap();
+        device_b.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "dir": sync_dir.display().to_string(),
+                "salt": B64.encode(salt),
+                "m": 4096,
+                "t": 1,
+                "p": 1
+            }
+        }));
+        unlock(&device_b, passphrase).unwrap();
+        sync_now(&device_b).unwrap();
+        let (local, _) = load_local(&device_b).unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].secret, "AAA");
         let _ = std::fs::remove_dir_all(&root);
     }
 
