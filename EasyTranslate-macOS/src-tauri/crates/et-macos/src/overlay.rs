@@ -130,6 +130,151 @@ fn draw_overlay_text(text: &str, point: NSPoint, size: f64) -> f64 {
     text_size.width
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Tool(Tool),
+    Copy,
+    Cancel,
+}
+
+/// 工具条布局：位于选区下方，空间不足时放到上方。
+fn toolbar_layout(selection: NSRect, bounds: NSRect) -> Vec<(NSRect, Action)> {
+    let actions = [
+        Action::Tool(Tool::Rect),
+        Action::Tool(Tool::Ellipse),
+        Action::Tool(Tool::Arrow),
+        Action::Tool(Tool::Pen),
+        Action::Tool(Tool::Mosaic),
+        Action::Copy,
+        Action::Cancel,
+    ];
+    let button = 30.0;
+    let gap = 6.0;
+    let count = actions.len() as f64;
+    let width = count * button + (count - 1.0) * gap;
+    let mut x = (selection.origin.x + selection.size.width / 2.0 - width / 2.0).clamp(
+        bounds.origin.x + 8.0,
+        bounds.origin.x + bounds.size.width - width - 8.0,
+    );
+    let mut y = selection.origin.y - button - 12.0;
+    if y < bounds.origin.y + 8.0 {
+        y = selection.origin.y + selection.size.height + 12.0;
+    }
+    let mut items = Vec::with_capacity(actions.len());
+    for action in actions {
+        items.push((
+            NSRect::new(NSPoint::new(x, y), NSSize::new(button, button)),
+            action,
+        ));
+        x += button + gap;
+    }
+    items
+}
+
+fn draw_icon(action: Action, rect: NSRect) {
+    let inset = NSRect::new(
+        NSPoint::new(rect.origin.x + 9.0, rect.origin.y + 9.0),
+        NSSize::new(rect.size.width - 18.0, rect.size.height - 18.0),
+    );
+    let path = NSBezierPath::bezierPath();
+    match action {
+        Action::Tool(Tool::Rect) => {
+            path.appendBezierPathWithRect(inset);
+        }
+        Action::Tool(Tool::Ellipse) => {
+            path.appendBezierPathWithOvalInRect(inset);
+        }
+        Action::Tool(Tool::Arrow) => {
+            path.moveToPoint(NSPoint::new(inset.origin.x, inset.origin.y));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height,
+            ));
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.55,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height * 0.55,
+            ));
+        }
+        Action::Tool(Tool::Pen) => {
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x,
+                inset.origin.y + inset.size.height * 0.35,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.35,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.65,
+                inset.origin.y,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height * 0.65,
+            ));
+        }
+        Action::Tool(Tool::Mosaic) => {
+            let cell = inset.size.width / 3.0;
+            for row in 0..3 {
+                for col in 0..3 {
+                    if (row + col) % 2 == 0 {
+                        path.appendBezierPathWithRect(NSRect::new(
+                            NSPoint::new(
+                                inset.origin.x + col as f64 * cell,
+                                inset.origin.y + row as f64 * cell,
+                            ),
+                            NSSize::new(cell - 1.0, cell - 1.0),
+                        ));
+                    }
+                }
+            }
+        }
+        Action::Copy => {
+            path.appendBezierPathWithRect(NSRect::new(
+                NSPoint::new(inset.origin.x, inset.origin.y),
+                NSSize::new(inset.size.width * 0.7, inset.size.height * 0.7),
+            ));
+            path.appendBezierPathWithRect(NSRect::new(
+                NSPoint::new(
+                    inset.origin.x + inset.size.width * 0.3,
+                    inset.origin.y + inset.size.height * 0.3,
+                ),
+                NSSize::new(inset.size.width * 0.7, inset.size.height * 0.7),
+            ));
+        }
+        Action::Cancel => {
+            path.moveToPoint(NSPoint::new(inset.origin.x, inset.origin.y));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height,
+            ));
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x,
+                inset.origin.y + inset.size.height,
+            ));
+        }
+        Action::Tool(Tool::None) => {}
+    }
+    path.setLineWidth(1.6);
+    if let Action::Tool(Tool::Mosaic) = action {
+        path.fill();
+    } else {
+        path.stroke();
+    }
+}
+
 define_class!(
     #[unsafe(super(NSView))]
     #[name = "ETNativeOverlayView"]
@@ -150,6 +295,30 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let point = event.locationInWindow();
+            let selection = self.ivars().selection.get();
+            if selection.size.width > 1.0 && selection.size.height > 1.0 {
+                if let Some((_, action)) = toolbar_layout(selection, self.bounds())
+                    .into_iter()
+                    .find(|(rect, _)| {
+                        point.x >= rect.origin.x
+                            && point.x <= rect.origin.x + rect.size.width
+                            && point.y >= rect.origin.y
+                            && point.y <= rect.origin.y + rect.size.height
+                    })
+                {
+                    match action {
+                        Action::Tool(tool) => self.ivars().tool.set(tool),
+                        Action::Copy => self.trigger_copy(),
+                        Action::Cancel => CANCEL_HANDLER.with(|handler| {
+                            if let Some(handler) = handler.borrow().as_ref() {
+                                handler();
+                            }
+                        }),
+                    }
+                    self.setNeedsDisplay(true);
+                    return;
+                }
+            }
             let tool = self.ivars().tool.get();
             if tool != Tool::None {
                 self.ivars().origin.set(point);
@@ -257,29 +426,7 @@ define_class!(
                         }
                     });
                 }
-                36 | 76 => {
-                    let selection = self.ivars().selection.get();
-                    let height = self.bounds().size.height;
-                    let top = selection.origin.y + selection.size.height;
-                    let rect = (
-                        selection.origin.x,
-                        height - top,
-                        selection.size.width,
-                        selection.size.height,
-                    );
-                    let shapes: Vec<NativeShape> = self
-                        .ivars()
-                        .shapes
-                        .borrow()
-                        .iter()
-                        .map(|shape| convert_shape(shape, selection.origin.x, top))
-                        .collect();
-                    COPY_HANDLER.with(|handler| {
-                        if let Some(handler) = handler.borrow().as_ref() {
-                            handler(rect.0, rect.1, rect.2, rect.3, shapes);
-                        }
-                    });
-                }
+                36 | 76 => self.trigger_copy(),
                 // r / o / a / p 切换标注工具
                 15 => self.ivars().tool.set(Tool::Rect),
                 31 => self.ivars().tool.set(Tool::Ellipse),
@@ -342,9 +489,53 @@ define_class!(
             if let Some(shape) = self.ivars().current.borrow().as_ref() {
                 stroke_shape(shape);
             }
+            if selection.size.width > 1.0 && selection.size.height > 1.0 {
+                let active = self.ivars().tool.get();
+                for (rect, action) in toolbar_layout(selection, bounds) {
+                    let is_active = matches!(action, Action::Tool(tool) if tool == active);
+                    if is_active {
+                        NSColor::colorWithRed_green_blue_alpha(0.04, 0.52, 1.0, 0.95).setFill();
+                    } else {
+                        NSColor::colorWithWhite_alpha(0.15, 0.92).setFill();
+                    }
+                    NSBezierPath::bezierPathWithOvalInRect(rect).fill();
+                    NSColor::whiteColor().setStroke();
+                    NSColor::whiteColor().setFill();
+                    draw_icon(action, rect);
+                }
+            }
         }
     }
 );
+
+impl OverlayView {
+    fn trigger_copy(&self) {
+        let selection = self.ivars().selection.get();
+        if selection.size.width <= 1.0 || selection.size.height <= 1.0 {
+            return;
+        }
+        let height = self.bounds().size.height;
+        let top = selection.origin.y + selection.size.height;
+        let rect = (
+            selection.origin.x,
+            height - top,
+            selection.size.width,
+            selection.size.height,
+        );
+        let shapes: Vec<NativeShape> = self
+            .ivars()
+            .shapes
+            .borrow()
+            .iter()
+            .map(|shape| convert_shape(shape, selection.origin.x, top))
+            .collect();
+        COPY_HANDLER.with(|handler| {
+            if let Some(handler) = handler.borrow().as_ref() {
+                handler(rect.0, rect.1, rect.2, rect.3, shapes);
+            }
+        });
+    }
+}
 
 /// 把视图坐标（左下原点）的标注转换为相对选区左上角的坐标。
 fn convert_shape(shape: &NativeShape, selection_x: f64, selection_top: f64) -> NativeShape {
