@@ -137,6 +137,7 @@ fn show_native_capture(
     let copy_app = app.clone();
     let save_app = app.clone();
     let pin_app = app.clone();
+    let ocr_app = app.clone();
     let cancel_app = app.clone();
     let copy_frame = frame.clone();
     let shared_frame = frame.clone();
@@ -206,6 +207,38 @@ fn show_native_capture(
                 },
             )
         };
+        let on_ocr = {
+            let ocr_frame = shared_frame.clone();
+            Box::new(
+                move |x: f64,
+                      y: f64,
+                      w: f64,
+                      h: f64,
+                      _shapes: Vec<et_macos::overlay::NativeShape>| {
+                    let png = compose_native_selection(&ocr_frame, x, y, w, h, Vec::new(), scale);
+                    let ocr_app = ocr_app.clone();
+                    std::thread::spawn(move || {
+                        if let Some(png) = png {
+                            if let Ok(text) =
+                                et_macos::ocr::recognize_text(&png, &["zh-Hans", "en-US"])
+                            {
+                                let trimmed = text.trim();
+                                if !trimmed.is_empty() {
+                                    et_macos::pasteboard::write_text(trimmed);
+                                }
+                            }
+                        }
+                        let close_app = ocr_app.clone();
+                        let _ = ocr_app.run_on_main_thread(move || {
+                            if let Some(state) = close_app.try_state::<AppState>() {
+                                state.capture.busy.store(false, Ordering::SeqCst);
+                            }
+                            et_macos::overlay::close_all();
+                        });
+                    });
+                },
+            )
+        };
         let on_cancel = Box::new(move || {
             if let Some(state) = cancel_app.try_state::<AppState>() {
                 state.capture.busy.store(false, Ordering::SeqCst);
@@ -231,7 +264,9 @@ fn show_native_capture(
                 None
             },
         };
-        if let Err(error) = et_macos::overlay::show(config, on_copy, on_save, on_pin, on_cancel) {
+        if let Err(error) =
+            et_macos::overlay::show(config, on_copy, on_save, on_pin, on_ocr, on_cancel)
+        {
             tracing::warn!(%error, "原生覆盖层创建失败");
         }
     })

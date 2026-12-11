@@ -31,12 +31,14 @@ type ShapeHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
 type CopyHandler = ShapeHandler;
 type SaveHandler = ShapeHandler;
 type PinHandler = ShapeHandler;
+type OcrHandler = ShapeHandler;
 type CancelHandler = Box<dyn Fn()>;
 
 thread_local! {
     static COPY_HANDLER: RefCell<Option<CopyHandler>> = const { RefCell::new(None) };
     static SAVE_HANDLER: RefCell<Option<SaveHandler>> = const { RefCell::new(None) };
     static PIN_HANDLER: RefCell<Option<PinHandler>> = const { RefCell::new(None) };
+    static OCR_HANDLER: RefCell<Option<OcrHandler>> = const { RefCell::new(None) };
     static CANCEL_HANDLER: RefCell<Option<CancelHandler>> = const { RefCell::new(None) };
     static OVERLAY_WINDOWS: RefCell<Vec<Retained<NSWindow>>> = const { RefCell::new(Vec::new()) };
 }
@@ -162,6 +164,7 @@ enum Action {
     Copy,
     Save,
     Pin,
+    Ocr,
     Cancel,
 }
 
@@ -178,6 +181,7 @@ fn toolbar_layout(selection: NSRect, bounds: NSRect) -> Vec<(NSRect, Action)> {
         Action::Copy,
         Action::Save,
         Action::Pin,
+        Action::Ocr,
         Action::Cancel,
     ];
     let button = 30.0;
@@ -339,6 +343,25 @@ fn draw_icon(action: Action, rect: NSRect) {
                 inset.origin.y + inset.size.height,
             ));
         }
+        Action::Ocr => {
+            path.moveToPoint(NSPoint::new(inset.origin.x, inset.origin.y));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.5,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y,
+            ));
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.2,
+                inset.origin.y + inset.size.height * 0.5,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.8,
+                inset.origin.y + inset.size.height * 0.5,
+            ));
+        }
         Action::Cancel => {
             path.moveToPoint(NSPoint::new(inset.origin.x, inset.origin.y));
             path.lineToPoint(NSPoint::new(
@@ -400,6 +423,7 @@ define_class!(
                         Action::Copy => self.trigger_copy(),
                         Action::Save => self.trigger_action(&SAVE_HANDLER),
                         Action::Pin => self.trigger_action(&PIN_HANDLER),
+                        Action::Ocr => self.trigger_action(&OCR_HANDLER),
                         Action::Cancel => CANCEL_HANDLER.with(|handler| {
                             if let Some(handler) = handler.borrow().as_ref() {
                                 handler();
@@ -875,6 +899,7 @@ pub fn show(
     on_copy: CopyHandler,
     on_save: SaveHandler,
     on_pin: PinHandler,
+    on_ocr: OcrHandler,
     on_cancel: CancelHandler,
 ) -> Result<(), String> {
     let OverlayConfig {
@@ -966,6 +991,7 @@ pub fn show(
     COPY_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_copy));
     SAVE_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_save));
     PIN_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_pin));
+    OCR_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_ocr));
     CANCEL_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_cancel));
     OVERLAY_WINDOWS.with(|windows| windows.borrow_mut().push(window));
     Ok(())
