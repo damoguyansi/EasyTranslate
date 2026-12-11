@@ -132,9 +132,14 @@ fn show_native_capture(
     let scale = display.scale;
     let width = display.width;
     let height = display.height;
+    let display_x = display.x;
+    let display_y = display.y;
     let copy_app = app.clone();
+    let save_app = app.clone();
+    let pin_app = app.clone();
     let cancel_app = app.clone();
     let copy_frame = frame.clone();
+    let shared_frame = frame.clone();
     app.run_on_main_thread(move || {
         let on_copy = Box::new(
             move |x: f64,
@@ -159,27 +164,93 @@ fn show_native_capture(
                 et_macos::overlay::close_all();
             },
         );
+        let on_save = {
+            let save_frame = shared_frame.clone();
+            Box::new(
+                move |x: f64,
+                      y: f64,
+                      w: f64,
+                      h: f64,
+                      shapes: Vec<et_macos::overlay::NativeShape>| {
+                    if let Some(png) =
+                        compose_native_selection(&save_frame, x, y, w, h, shapes, scale)
+                    {
+                        et_macos::overlay::save_png(&png, "截图.png");
+                    }
+                    if let Some(state) = save_app.try_state::<AppState>() {
+                        state.capture.busy.store(false, Ordering::SeqCst);
+                    }
+                    et_macos::overlay::close_all();
+                },
+            )
+        };
+        let on_pin = {
+            let pin_frame = shared_frame.clone();
+            let dx = display_x;
+            let dy = display_y;
+            Box::new(
+                move |x: f64,
+                      y: f64,
+                      w: f64,
+                      h: f64,
+                      shapes: Vec<et_macos::overlay::NativeShape>| {
+                    if let Some(png) =
+                        compose_native_selection(&pin_frame, x, y, w, h, shapes, scale)
+                    {
+                        let _ = et_macos::pin::show(&png, dx + x, dy + y);
+                    }
+                    if let Some(state) = pin_app.try_state::<AppState>() {
+                        state.capture.busy.store(false, Ordering::SeqCst);
+                    }
+                    et_macos::overlay::close_all();
+                },
+            )
+        };
         let on_cancel = Box::new(move || {
             if let Some(state) = cancel_app.try_state::<AppState>() {
                 state.capture.busy.store(false, Ordering::SeqCst);
             }
             et_macos::overlay::close_all();
         });
+        let test_mode = std::env::var_os("ET_NATIVE_CAPTURE_TEST").is_some();
         let config = et_macos::overlay::OverlayConfig {
             png: &png,
             screen_x: 0.0,
             screen_y: 0.0,
             width,
             height,
-            preset: None,
+            preset: if test_mode {
+                Some((200.0, (height - 600.0).max(0.0), 600.0, 400.0))
+            } else {
+                None
+            },
             preset_shapes: Vec::new(),
-            initial_mouse: None,
+            initial_mouse: if test_mode {
+                Some((600.0, 700.0))
+            } else {
+                None
+            },
         };
-        if let Err(error) = et_macos::overlay::show(config, on_copy, on_cancel) {
+        if let Err(error) = et_macos::overlay::show(config, on_copy, on_save, on_pin, on_cancel) {
             tracing::warn!(%error, "原生覆盖层创建失败");
         }
     })
     .map_err(|e| e.to_string())
+}
+
+fn compose_native_selection(
+    frame: &Frame,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    shapes: Vec<et_macos::overlay::NativeShape>,
+    scale: f64,
+) -> Option<Vec<u8>> {
+    let selection = et_macos::annotate::Selection { x, y, w, h };
+    let shapes = convert_native_shapes(shapes);
+    let composed = et_macos::annotate::compose(frame, selection, scale, &shapes).ok()?;
+    screen::encode_png(&composed.rgba, composed.width, composed.height).ok()
 }
 
 fn convert_native_shapes(

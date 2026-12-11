@@ -6,9 +6,10 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
-    NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBezierPath, NSBitmapImageRep, NSColor,
-    NSCompositingOperation, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSImage, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBezierPath,
+    NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSImage, NSSavePanel, NSScreen, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
@@ -24,11 +25,16 @@ pub enum NativeShape {
     Mosaic { pts: Vec<(f64, f64)>, size: f64 },
 }
 
-type CopyHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
+type ShapeHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
+type CopyHandler = ShapeHandler;
+type SaveHandler = ShapeHandler;
+type PinHandler = ShapeHandler;
 type CancelHandler = Box<dyn Fn()>;
 
 thread_local! {
     static COPY_HANDLER: RefCell<Option<CopyHandler>> = const { RefCell::new(None) };
+    static SAVE_HANDLER: RefCell<Option<SaveHandler>> = const { RefCell::new(None) };
+    static PIN_HANDLER: RefCell<Option<PinHandler>> = const { RefCell::new(None) };
     static CANCEL_HANDLER: RefCell<Option<CancelHandler>> = const { RefCell::new(None) };
     static OVERLAY_WINDOWS: RefCell<Vec<Retained<NSWindow>>> = const { RefCell::new(Vec::new()) };
 }
@@ -135,6 +141,8 @@ fn draw_overlay_text(text: &str, point: NSPoint, size: f64) -> f64 {
 enum Action {
     Tool(Tool),
     Copy,
+    Save,
+    Pin,
     Cancel,
 }
 
@@ -147,6 +155,8 @@ fn toolbar_layout(selection: NSRect, bounds: NSRect) -> Vec<(NSRect, Action)> {
         Action::Tool(Tool::Pen),
         Action::Tool(Tool::Mosaic),
         Action::Copy,
+        Action::Save,
+        Action::Pin,
         Action::Cancel,
     ];
     let button = 30.0;
@@ -251,6 +261,42 @@ fn draw_icon(action: Action, rect: NSRect) {
                 NSSize::new(inset.size.width * 0.7, inset.size.height * 0.7),
             ));
         }
+        Action::Save => {
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x,
+                inset.origin.y + inset.size.height,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.5,
+                inset.origin.y,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y + inset.size.height,
+            ));
+            path.moveToPoint(NSPoint::new(inset.origin.x, inset.origin.y));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width,
+                inset.origin.y,
+            ));
+        }
+        Action::Pin => {
+            path.appendBezierPathWithOvalInRect(NSRect::new(
+                NSPoint::new(
+                    inset.origin.x + inset.size.width * 0.2,
+                    inset.origin.y + inset.size.height * 0.2,
+                ),
+                NSSize::new(inset.size.width * 0.6, inset.size.height * 0.6),
+            ));
+            path.moveToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.5,
+                inset.origin.y + inset.size.height * 0.8,
+            ));
+            path.lineToPoint(NSPoint::new(
+                inset.origin.x + inset.size.width * 0.5,
+                inset.origin.y + inset.size.height,
+            ));
+        }
         Action::Cancel => {
             path.moveToPoint(NSPoint::new(inset.origin.x, inset.origin.y));
             path.lineToPoint(NSPoint::new(
@@ -310,6 +356,8 @@ define_class!(
                     match action {
                         Action::Tool(tool) => self.ivars().tool.set(tool),
                         Action::Copy => self.trigger_copy(),
+                        Action::Save => self.trigger_action(&SAVE_HANDLER),
+                        Action::Pin => self.trigger_action(&PIN_HANDLER),
                         Action::Cancel => CANCEL_HANDLER.with(|handler| {
                             if let Some(handler) = handler.borrow().as_ref() {
                                 handler();
@@ -587,6 +635,44 @@ impl OverlayView {
     }
 }
 
+impl OverlayView {
+    fn selection_rect(&self) -> Option<(f64, f64, f64, f64, Vec<NativeShape>)> {
+        let selection = self.ivars().selection.get();
+        if selection.size.width <= 1.0 || selection.size.height <= 1.0 {
+            return None;
+        }
+        let height = self.bounds().size.height;
+        let top = selection.origin.y + selection.size.height;
+        let shapes: Vec<NativeShape> = self
+            .ivars()
+            .shapes
+            .borrow()
+            .iter()
+            .map(|shape| convert_shape(shape, selection.origin.x, top))
+            .collect();
+        Some((
+            selection.origin.x,
+            height - top,
+            selection.size.width,
+            selection.size.height,
+            shapes,
+        ))
+    }
+
+    fn trigger_action(
+        &self,
+        handler: &'static std::thread::LocalKey<RefCell<Option<ShapeHandler>>>,
+    ) {
+        if let Some((x, y, w, h, shapes)) = self.selection_rect() {
+            handler.with(|handler| {
+                if let Some(handler) = handler.borrow().as_ref() {
+                    handler(x, y, w, h, shapes);
+                }
+            });
+        }
+    }
+}
+
 /// 把视图坐标（左下原点）的标注转换为相对选区左上角的坐标。
 fn convert_shape(shape: &NativeShape, selection_x: f64, selection_top: f64) -> NativeShape {
     let tx = |x: f64| x - selection_x;
@@ -636,6 +722,8 @@ pub struct OverlayConfig<'a> {
 pub fn show(
     config: OverlayConfig,
     on_copy: CopyHandler,
+    on_save: SaveHandler,
+    on_pin: PinHandler,
     on_cancel: CancelHandler,
 ) -> Result<(), String> {
     let OverlayConfig {
@@ -719,9 +807,30 @@ pub fn show(
     window.makeKeyAndOrderFront(None);
 
     COPY_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_copy));
+    SAVE_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_save));
+    PIN_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_pin));
     CANCEL_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_cancel));
     OVERLAY_WINDOWS.with(|windows| windows.borrow_mut().push(window));
     Ok(())
+}
+
+/// 弹出系统保存面板并写入 PNG 字节。
+pub fn save_png(png: &[u8], default_name: &str) -> Option<String> {
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setNameFieldStringValue(&NSString::from_str(default_name));
+    let app = NSApplication::sharedApplication(mtm);
+    if app.runModalForWindow(&panel) == 1 {
+        if let Some(url) = panel.URL() {
+            if let Some(path) = url.path() {
+                let path = path.to_string();
+                if std::fs::write(&path, png).is_ok() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// 关闭全部原生覆盖层。
