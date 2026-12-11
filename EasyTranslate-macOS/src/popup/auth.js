@@ -267,11 +267,17 @@ export function initAuth() {
   const syncText = $('#authSyncText');
   const syncAction = $('#authSyncAction');
   let lastPull = 0;
+  let restoreTried = false;
 
   async function refreshSyncBanner() {
     if (!syncBanner) return;
     try {
-      const info = await api.invoke('sync_status');
+      let info = await api.invoke('sync_status');
+      if (info?.enabled && !info.unlocked && info.remember && !restoreTried) {
+        restoreTried = true;
+        const restored = await api.invoke('sync_restore').catch(() => false);
+        if (restored) info = await api.invoke('sync_status');
+      }
       if (!info?.enabled) {
         syncBanner.hidden = true;
         return;

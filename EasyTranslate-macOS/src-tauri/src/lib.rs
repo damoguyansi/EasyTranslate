@@ -316,6 +316,7 @@ pub fn run() {
             sync::sync_enable,
             sync::sync_disable,
             sync::sync_unlock,
+            sync::sync_restore,
             sync::sync_run,
             auth_commands::auth_tick,
             auth_commands::auth_add_manual,

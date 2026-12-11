@@ -170,6 +170,7 @@ export function initSettings() {
     $('#syncLast').textContent = syncInfo.lastSync
       ? new Date(syncInfo.lastSync).toLocaleString()
       : '—';
+    if (syncInfo.remember) $('#syncState').textContent += ' · 已记住此设备';
   }
 
   $('#syncPick').addEventListener('click', async () => {
@@ -182,6 +183,8 @@ export function initSettings() {
     const body = document.createElement('div');
     body.innerHTML = `<p class="hint" style="word-break:break-all">${dir}</p>
       <label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
+      <label class="row"><span class="label">在此 Mac 记住<small>把密钥存入钥匙串，打开 Auth 自动恢复</small></span>
+        <span class="switch"><input type="checkbox" data-remember checked /><span></span></span></label>
       <p class="hint">至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
     openDialog({
       title: '启用 Auth 加密同步',
@@ -194,7 +197,8 @@ export function initSettings() {
           return false;
         }
         try {
-          await api.invoke('sync_enable', { dir, passphrase });
+          const remember = !!body.querySelector('[data-remember]')?.checked;
+          await api.invoke('sync_enable', { dir, passphrase, remember });
           toast('同步已启用');
           await refreshSync();
         } catch (error) {

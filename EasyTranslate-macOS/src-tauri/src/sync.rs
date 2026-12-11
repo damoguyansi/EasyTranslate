@@ -15,10 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
+use crate::auth::KEYRING_SERVICE;
 use crate::state::AppState;
 use tauri::{Emitter, Manager};
 
 pub const SYNC_FILE: &str = "easytranslate-auth.sync";
+const KEYCHAIN_ACCOUNT: &str = "sync-kek";
 const DEFAULT_M: u32 = 65536;
 const DEFAULT_T: u32 = 3;
 const DEFAULT_P: u32 = 1;
@@ -255,6 +257,65 @@ pub fn prepare_local_change(state: &AppState, accounts: &mut [TotpAccount]) {
     }
 }
 
+fn remember_key(key: &[u8]) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYCHAIN_ACCOUNT)
+        .map_err(|e| format!("无法访问钥匙串：{e}"))?;
+    entry
+        .set_password(&B64.encode(key))
+        .map_err(|e| format!("写入钥匙串失败：{e}"))
+}
+
+fn forget_key() {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYCHAIN_ACCOUNT) {
+        let _ = entry.delete_credential();
+    }
+}
+
+fn load_remembered_key() -> Option<Zeroizing<Vec<u8>>> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYCHAIN_ACCOUNT).ok()?;
+    let encoded = entry.get_password().ok()?;
+    let bytes = B64.decode(encoded.trim()).ok()?;
+    if bytes.len() == 32 {
+        Some(Zeroizing::new(bytes))
+    } else {
+        None
+    }
+}
+
+/// 从钥匙串恢复同步密钥（启用「记住此设备」时）。
+#[tauri::command]
+pub fn sync_restore(state: tauri::State<'_, AppState>) -> CmdResult<bool> {
+    let config = config_of(&state)?;
+    if !config
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    if config.get("remember").and_then(Value::as_bool) != Some(true) {
+        return Ok(false);
+    }
+    if state
+        .sync
+        .kek
+        .lock()
+        .map(|kek| kek.is_some())
+        .unwrap_or(false)
+    {
+        return Ok(true);
+    }
+    let Some(key) = load_remembered_key() else {
+        return Ok(false);
+    };
+    *state
+        .sync
+        .kek
+        .lock()
+        .map_err(|_| "同步状态不可用".to_string())? = Some(key);
+    Ok(true)
+}
+
 fn write_remote(dir: &Path, key: &[u8], payload: &SyncPayload) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建同步目录：{e}"))?;
     let encrypted = encrypt_payload(key, payload)?;
@@ -305,6 +366,13 @@ pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
         if read_remote(&dir, &key)?.is_none() {
             // 首次解锁但远端为空：允许，后续推送会创建
         }
+    }
+    let remember = config
+        .get("remember")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if remember {
+        let _ = remember_key(&key);
     }
     *state
         .sync
@@ -396,6 +464,7 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
         "unlocked": unlocked,
         "fileExists": file_exists,
         "lastSync": config.get("lastSync").and_then(Value::as_i64).unwrap_or(0),
+        "remember": config.get("remember").and_then(Value::as_bool).unwrap_or(false),
     }))
 }
 
@@ -413,7 +482,9 @@ pub fn sync_enable(
     state: tauri::State<'_, AppState>,
     dir: String,
     passphrase: String,
+    remember: Option<bool>,
 ) -> CmdResult<Value> {
+    let remember = remember.unwrap_or(false);
     if passphrase.trim().len() < 8 {
         return Err("同步口令至少 8 位".to_string());
     }
@@ -436,9 +507,15 @@ pub fn sync_enable(
                 "t": DEFAULT_T,
                 "p": DEFAULT_P,
                 "lastSync": now_ms(),
+                "remember": remember,
             }
         }));
         store.flush();
+    }
+    if remember {
+        let _ = remember_key(&key);
+    } else {
+        forget_key();
     }
     *state
         .sync
@@ -461,6 +538,7 @@ pub fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
         .kek
         .lock()
         .map_err(|_| "同步状态不可用".to_string())? = None;
+    forget_key();
     Ok(())
 }
 
