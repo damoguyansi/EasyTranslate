@@ -307,6 +307,15 @@ fn convert_native_shapes(
                     size,
                 }
             }
+            et_macos::overlay::NativeShape::Number { x, y, n } => {
+                et_macos::annotate::Shape::Number {
+                    x,
+                    y,
+                    n,
+                    color: "#0a84ff".to_string(),
+                    size: 3.0,
+                }
+            }
         })
         .collect()
 }

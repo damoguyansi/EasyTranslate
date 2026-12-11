@@ -23,6 +23,7 @@ pub enum NativeShape {
     Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
     Pen { pts: Vec<(f64, f64)> },
     Mosaic { pts: Vec<(f64, f64)>, size: f64 },
+    Number { x: f64, y: f64, n: u32 },
 }
 
 type ShapeHandler = Box<dyn Fn(f64, f64, f64, f64, Vec<NativeShape>)>;
@@ -47,6 +48,7 @@ enum Tool {
     Arrow,
     Pen,
     Mosaic,
+    Number,
 }
 
 struct OverlayIvars {
@@ -58,6 +60,7 @@ struct OverlayIvars {
     shapes: RefCell<Vec<NativeShape>>,
     current: RefCell<Option<NativeShape>>,
     mouse: Cell<NSPoint>,
+    counter: Cell<u32>,
 }
 
 fn blue() -> Retained<NSColor> {
@@ -101,6 +104,14 @@ fn stroke_shape(shape: &NativeShape) {
             }
             path.setLineWidth(3.0);
             path.stroke();
+        }
+        NativeShape::Number { x, y, n } => {
+            NSColor::colorWithRed_green_blue_alpha(0.04, 0.52, 1.0, 1.0).setFill();
+            NSBezierPath::fillRect(NSRect::new(
+                NSPoint::new(x - 11.0, y - 11.0),
+                NSSize::new(22.0, 22.0),
+            ));
+            draw_overlay_text(&n.to_string(), NSPoint::new(x - 4.0, y - 7.0), 13.0);
         }
         NativeShape::Mosaic { pts, size } => {
             NSColor::colorWithWhite_alpha(0.0, 0.35).setFill();
@@ -154,6 +165,7 @@ fn toolbar_layout(selection: NSRect, bounds: NSRect) -> Vec<(NSRect, Action)> {
         Action::Tool(Tool::Arrow),
         Action::Tool(Tool::Pen),
         Action::Tool(Tool::Mosaic),
+        Action::Tool(Tool::Number),
         Action::Copy,
         Action::Save,
         Action::Pin,
@@ -247,6 +259,9 @@ fn draw_icon(action: Action, rect: NSRect) {
                     }
                 }
             }
+        }
+        Action::Tool(Tool::Number) => {
+            path.appendBezierPathWithOvalInRect(inset);
         }
         Action::Copy => {
             path.appendBezierPathWithRect(NSRect::new(
@@ -398,6 +413,17 @@ define_class!(
                         pts: vec![(point.x, point.y)],
                         size: 18.0,
                     },
+                    Tool::Number => {
+                        let n = self.ivars().counter.get() + 1;
+                        self.ivars().counter.set(n);
+                        self.ivars().shapes.borrow_mut().push(NativeShape::Number {
+                            x: point.x,
+                            y: point.y,
+                            n,
+                        });
+                        self.setNeedsDisplay(true);
+                        return;
+                    }
                     Tool::None => unreachable!(),
                 });
                 self.setNeedsDisplay(true);
@@ -439,6 +465,7 @@ define_class!(
                     Some(NativeShape::Mosaic { pts, .. }) => {
                         pts.push((current_point.x, current_point.y));
                     }
+                    Some(NativeShape::Number { .. }) => {}
                     None => {}
                 }
                 drop(current);
@@ -491,6 +518,7 @@ define_class!(
                 0 => self.ivars().tool.set(Tool::Arrow),
                 35 => self.ivars().tool.set(Tool::Pen),
                 46 => self.ivars().tool.set(Tool::Mosaic),
+                45 => self.ivars().tool.set(Tool::Number),
                 _ => {}
             }
         }
@@ -703,6 +731,11 @@ fn convert_shape(shape: &NativeShape, selection_x: f64, selection_top: f64) -> N
             pts: pts.into_iter().map(|(x, y)| (tx(x), ty(y))).collect(),
             size,
         },
+        NativeShape::Number { x, y, n } => NativeShape::Number {
+            x: tx(x),
+            y: ty(y),
+            n,
+        },
     }
 }
 
@@ -789,6 +822,7 @@ pub fn show(
             tool: Cell::new(Tool::None),
             shapes: RefCell::new(preset_shapes),
             current: RefCell::new(None),
+            counter: Cell::new(0),
             mouse: Cell::new(match initial_mouse {
                 Some((x, y)) => NSPoint::new(x, y),
                 None => NSPoint::new(0.0, 0.0),
