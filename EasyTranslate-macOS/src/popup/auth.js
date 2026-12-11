@@ -262,14 +262,33 @@ export function initAuth() {
     addFromClipboard();
   });
 
-  // 延迟到首次打开 Auth 视图再读钥匙串：避免每次启动都弹系统授权
+  // 延迟到首次真正显示 Auth 视图再读钥匙串：避免启动预热就弹系统授权
+  let everShown = false;
+
+  function start() {
+    if (!everShown || document.hidden) return;
+    if (!loaded) load();
+    else tick();
+    clearInterval(timer);
+    timer = setInterval(tick, 1000);
+  }
+
+  function startIfVisibleAuth() {
+    if (document.hidden) return;
+    if (!$('#view-auth').classList.contains('on')) return;
+    start();
+  }
+
+  api.on('popup:shown', () => {
+    everShown = true;
+    startIfVisibleAuth();
+  });
+  document.addEventListener('visibilitychange', startIfVisibleAuth);
+
   return {
     focus: () => {},
     onShow() {
-      if (!loaded) load();
-      else tick();
-      clearInterval(timer);
-      timer = setInterval(tick, 1000);
+      start();
     },
     onHide() {
       clearInterval(timer);
