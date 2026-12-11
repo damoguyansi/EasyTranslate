@@ -157,7 +157,9 @@ test('弹窗结构与拖动/标签改造已落地', () => {
   }
   const drag = read('src/app/drag.js');
   assert.ok(drag.includes('popup_drag_start'));
-  assert.ok(drag.includes('requestAnimationFrame'), '拖动应合并到动画帧');
+  assert.ok(drag.includes('popup_drag_move'), '缺少弹窗拖动移动');
+  assert.ok(!drag.includes('requestAnimationFrame'), '拖动应即时发送以降低延迟');
+  assert.ok(read('src/workspace/main.js').includes('window_start_drag'), '工作台应使用原生拖动');
   assert.ok(!/setAttribute\(\s*'data-tauri-drag-region'/.test(drag), '不使用聚焦相关的系统拖动');
 });
 

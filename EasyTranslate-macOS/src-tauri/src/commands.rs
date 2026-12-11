@@ -124,6 +124,12 @@ pub fn popup_reset_position(app: AppHandle) -> CmdResult<()> {
     windows::reset_popup_position(&app)
 }
 
+/// 原生窗口拖动：交给系统（performWindowDragWithEvent），光标锁定、无 IPC 跟随延迟。
+#[tauri::command]
+pub fn window_start_drag(window: tauri::WebviewWindow) -> CmdResult<()> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
 /// 窗口拖动开始：返回当前窗口逻辑坐标。
 #[tauri::command]
 pub fn window_drag_start(window: tauri::WebviewWindow) -> CmdResult<Value> {

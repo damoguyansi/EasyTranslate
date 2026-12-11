@@ -255,6 +255,7 @@ pub fn run() {
             commands::popup_hide,
             commands::popup_toggle,
             commands::popup_set_pinned,
+            commands::window_start_drag,
             commands::window_drag_start,
             commands::window_drag_move,
             commands::popup_reset_position,

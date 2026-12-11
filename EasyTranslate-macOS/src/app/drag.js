@@ -7,16 +7,6 @@ const INTERACTIVE = 'button, a, input, select, textarea, [contenteditable], [dat
 
 export function initWindowDrag(api) {
   let drag = null;
-  let pending = null;
-  let frame = 0;
-
-  function flush() {
-    frame = 0;
-    if (!pending) return;
-    const { x, y } = pending;
-    pending = null;
-    api.invoke('popup_drag_move', { x, y }).catch(() => {});
-  }
 
   document.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
@@ -41,8 +31,8 @@ export function initWindowDrag(api) {
       document.documentElement.classList.add('dragging');
       api.invoke('popup_drag_start', { x: drag.x0, y: drag.y0 }).catch(() => {});
     }
-    pending = { x: event.screenX, y: event.screenY };
-    if (!frame) frame = requestAnimationFrame(flush);
+    // 立即发送（不做 rAF 合帧），降低窗口跟随的视觉延迟
+    api.invoke('popup_drag_move', { x: event.screenX, y: event.screenY }).catch(() => {});
   });
 
   async function end() {
@@ -50,11 +40,7 @@ export function initWindowDrag(api) {
     const started = drag.started;
     drag = null;
     document.documentElement.classList.remove('dragging');
-    if (frame) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    }
-    pending = null;
+
     if (!started) return;
     try {
       const result = await api.invoke('popup_drag_end');

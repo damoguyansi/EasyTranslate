@@ -425,37 +425,12 @@ api.invoke('draft:get', 'workspace-json').then(async (value) => {
   refresh();
 });
 
-/* 顶部标题栏 / 工具条空白处可拖动窗口（JSON 大窗口） */
+/* 顶部标题栏 / 工具条空白处：调用原生窗口拖动（系统接管，跟随光标） */
 const DRAG_INTERACTIVE =
   'button, a, input, select, textarea, [contenteditable], [data-no-drag], .seg';
-let windowDrag = null;
-let dragPending = false;
-document.addEventListener('pointerdown', async (event) => {
+document.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
   const surface = event.target.closest?.('[data-drag-surface]');
   if (!surface || event.target.closest(DRAG_INTERACTIVE)) return;
-  try {
-    const start = await api.invoke('window_drag_start');
-    windowDrag = { x: event.screenX, y: event.screenY, window: start };
-  } catch {
-    windowDrag = null;
-  }
-});
-document.addEventListener('pointermove', (event) => {
-  if (!windowDrag || dragPending) return;
-  const dx = event.screenX - windowDrag.x;
-  const dy = event.screenY - windowDrag.y;
-  if (!dx && !dy) return;
-  dragPending = true;
-  requestAnimationFrame(() => {
-    api
-      .invoke('window_drag_move', { x: windowDrag.window.x + dx, y: windowDrag.window.y + dy })
-      .catch(() => {})
-      .finally(() => {
-        dragPending = false;
-      });
-  });
-});
-document.addEventListener('pointerup', () => {
-  windowDrag = null;
+  api.invoke('window_start_drag').catch(() => {});
 });
