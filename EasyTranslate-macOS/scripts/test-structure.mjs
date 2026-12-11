@@ -137,6 +137,8 @@ test('截图覆盖层：OCR 入口与双层画布', () => {
   assert.ok(overlay.includes('NativeShape::Number'), '缺少序号标注');
   assert.ok(overlay.includes('NativeShape::Text'), '缺少文字标注');
   assert.ok(overlay.includes('commitText'), '缺少文字提交处理');
+  assert.ok(overlay.includes('colorAtX_y'), '缺少放大镜取色');
+  assert.ok(overlay.includes('sRGBColorSpace'), '缺少取色色彩空间转换');
   assert.ok(read('src-tauri/crates/et-macos/src/pin.rs').includes('PinView'), '缺少原生钉图视图');
   assert.ok(capture.includes('fromWindow'), '未区分窗口/框选');
 });

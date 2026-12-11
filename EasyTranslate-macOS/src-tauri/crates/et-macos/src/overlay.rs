@@ -7,9 +7,9 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBezierPath,
-    NSBitmapImageRep, NSColor, NSCompositingOperation, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSImage, NSSavePanel, NSScreen, NSTextField, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBitmapImageRep, NSColor, NSColorSpace, NSCompositingOperation, NSEvent, NSFont,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSSavePanel, NSScreen,
+    NSTextField, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
@@ -65,6 +65,7 @@ struct OverlayIvars {
     counter: Cell<u32>,
     field: RefCell<Option<Retained<NSTextField>>>,
     field_origin: Cell<NSPoint>,
+    rep: Option<Retained<NSBitmapImageRep>>,
 }
 
 fn blue() -> Retained<NSColor> {
@@ -662,6 +663,38 @@ define_class!(
                         NSPoint::new(loupe_x + 6.0, loupe_y - 18.0),
                         11.0,
                     );
+                    if let Some(rep) = &self.ivars().rep {
+                        let px = (mouse.x / bounds.size.width * rep.pixelsWide().max(1) as f64)
+                            .round() as isize;
+                        let py = ((1.0 - mouse.y / bounds.size.height)
+                            * rep.pixelsHigh().max(1) as f64)
+                            .round() as isize;
+                        if let Some(color) = rep.colorAtX_y(px, py) {
+                            if let Some(color) = color
+                                .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+                            {
+                                let red = (color.redComponent() * 255.0).round() as u8;
+                                let green = (color.greenComponent() * 255.0).round() as u8;
+                                let blue = (color.blueComponent() * 255.0).round() as u8;
+                                NSColor::colorWithRed_green_blue_alpha(
+                                    red as f64 / 255.0,
+                                    green as f64 / 255.0,
+                                    blue as f64 / 255.0,
+                                    1.0,
+                                )
+                                .setFill();
+                                NSBezierPath::fillRect(NSRect::new(
+                                    NSPoint::new(loupe_x + loupe_w - 22.0, loupe_y + 4.0),
+                                    NSSize::new(18.0, 18.0),
+                                ));
+                                draw_overlay_text(
+                                    &format!("#{red:02X}{green:02X}{blue:02X}"),
+                                    NSPoint::new(loupe_x + 6.0, loupe_y - 33.0),
+                                    11.0,
+                                );
+                            }
+                        }
+                    }
                 }
             }
             if selection.size.width > 1.0 && selection.size.height > 1.0 {
@@ -865,17 +898,19 @@ pub fn show(
         unsafe { CGImageSource::with_data(&data, None) }.ok_or_else(|| "解码失败".to_string())?;
     let cg_image =
         unsafe { source.image_at_index(0, None) }.ok_or_else(|| "解码失败".to_string())?;
-    let image = NSBitmapImageRep::initWithData(
+    let rep = NSBitmapImageRep::initWithData(
         NSBitmapImageRep::alloc(),
         &objc2_foundation::NSData::with_bytes(png),
-    )
-    .map(|rep| {
-        let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(1.0, 1.0));
-        image.addRepresentation(&rep);
-        image.setSize(size);
-        image
-    })
-    .unwrap_or_else(|| NSImage::initWithCGImage_size(NSImage::alloc(), &cg_image, size));
+    );
+    let image = match &rep {
+        Some(rep) => {
+            let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(1.0, 1.0));
+            image.addRepresentation(rep);
+            image.setSize(size);
+            image
+        }
+        None => NSImage::initWithCGImage_size(NSImage::alloc(), &cg_image, size),
+    };
 
     let frame = NSRect::new(
         NSPoint::new(screen_x, screen_height - screen_y - size.height),
@@ -910,6 +945,7 @@ pub fn show(
             counter: Cell::new(0),
             field: RefCell::new(None),
             field_origin: Cell::new(NSPoint::new(0.0, 0.0)),
+            rep: rep.clone(),
             mouse: Cell::new(match initial_mouse {
                 Some((x, y)) => NSPoint::new(x, y),
                 None => NSPoint::new(0.0, 0.0),
