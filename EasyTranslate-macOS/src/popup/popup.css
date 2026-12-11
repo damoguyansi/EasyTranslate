@@ -307,3 +307,26 @@ button.phon:hover { background: var(--accent-soft); color: var(--accent); }
   background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--text);
 }
 .notice .btn { margin-left: auto; }
+
+/* 首页布局编辑 */
+.tabbar .tab-overflow,
+.tabbar .tab-add,
+.tabbar .tab-done {
+  position: relative; z-index: 1; flex: none; height: 26px; min-width: 26px;
+  border: none; border-radius: 8px; background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text-2); font-size: 14px; line-height: 1; cursor: pointer;
+}
+.tabbar .tab-add { font-size: 16px; }
+.tabbar .tab-done { padding: 0 8px; font-size: 11px; background: var(--accent); color: #fff; }
+.tabbar.editing button[data-tab] { cursor: grab; }
+.tabbar.editing button[data-tab].dragging { opacity: .6; cursor: grabbing; }
+.tabbar .tab-remove {
+  position: absolute; top: 2px; right: 2px; width: 15px; height: 15px; border-radius: 50%;
+  background: color-mix(in srgb, #ff375f 82%, transparent); color: #fff; font-size: 11px;
+  line-height: 15px; text-align: center; cursor: pointer;
+}
+.home-picker { display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+.home-picker-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 6px 2px; border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
+}

@@ -8,6 +8,7 @@ import { eventToAccelerator, formatAccelerator } from './accelerator.js';
 const REPO = 'https://github.com/damoguyansi/EasyTranslate';
 
 export function initSettings() {
+  $('#editHome')?.addEventListener('click', () => document.dispatchEvent(new Event('home:edit')));
   const s = () => state.settings;
   let recording = null;
 

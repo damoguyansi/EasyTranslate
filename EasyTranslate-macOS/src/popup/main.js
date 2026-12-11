@@ -11,11 +11,14 @@ import { initCodec } from './codec.js';
 import { initPassword } from './password.js';
 import { initAuth } from './auth.js';
 import { initSettings } from './settings.js';
+import { initHome } from '../app/home.js';
 
 const TABS = ['translate', 'password', 'auth', 'json', 'codec'];
 const views = {};
 let current = '';
 let tabs = null;
+let home = null;
+const visibleTabs = () => home?.order?.() || TABS;
 
 function markPinned(pinned) {
   const button = $('#pinBtn');
@@ -34,12 +37,12 @@ function activate(tab) {
   views[previous]?.onHide?.();
   views[tab]?.onShow?.();
   $('#settingsBtn')?.classList.toggle('on', tab === 'settings');
-  if (TABS.includes(tab) && state.settings.lastTab !== tab) saveSettings({ lastTab: tab });
+  if (visibleTabs().includes(tab) && state.settings.lastTab !== tab) saveSettings({ lastTab: tab });
 }
 
 function switchTab(tab, { focus = true } = {}) {
   if (!views[tab]) tab = 'translate';
-  if (TABS.includes(tab)) {
+  if (visibleTabs().includes(tab)) {
     tabs?.setIndicatorVisible(true);
     tabs?.select(tab);
     activate(tab);
@@ -54,6 +57,27 @@ function switchTab(tab, { focus = true } = {}) {
   if (focus) views[tab]?.focus?.();
 }
 
+function rebuildTabs() {
+  tabs?.destroy?.();
+  const order = visibleTabs();
+  const preferred = order.includes(state.settings.lastTab)
+    ? state.settings.lastTab
+    : order[0] || 'translate';
+  if (!order.includes(current)) current = '';
+  const buttons = $$('#tabs button[data-tab]').filter((button) => !button.hidden);
+  tabs = createTabs({
+    container: $('#tabs'),
+    indicator: $('#tabInd'),
+    buttons,
+    initial: order.includes(current) ? current : preferred,
+    onChange: (tab) => activate(tab)
+  });
+  const initial = order.includes(state.settings.lastTab)
+    ? state.settings.lastTab
+    : order[0] || 'translate';
+  switchTab(initial);
+}
+
 async function boot() {
   hydrateIcons();
   if (api.mock || api.platform !== 'darwin') document.body.classList.add('no-vibrancy');
@@ -66,16 +90,13 @@ async function boot() {
   views.auth = initAuth();
   views.settings = initSettings();
 
-  // 视图先就绪，再建标签块（initial 会触发 onChange → activate）
-  const initial = TABS.includes(state.settings.lastTab) ? state.settings.lastTab : 'translate';
-  tabs = createTabs({
+  // 视图先就绪，再按用户配置的首页布局建标签块
+  home = initHome({
     container: $('#tabs'),
-    indicator: $('#tabInd'),
-    buttons: $$('#tabs button'),
-    initial,
-    onChange: (tab) => activate(tab)
+    settings: state.settings,
+    onChange: () => rebuildTabs()
   });
-  activate(initial);
+  rebuildTabs();
 
   $('#tabs').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-tab]');

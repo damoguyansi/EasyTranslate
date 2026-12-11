@@ -21,6 +21,7 @@ pub fn default_settings() -> Value {
         "translate": { "foreignTarget": "en", "autoCopy": false },
         "password": null,
         "lastTab": "translate",
+        "homeTabs": ["translate", "password", "auth", "json", "codec"],
         "captureSaveDir": "",
         "popupPosition": null,
         "dragPinsPopup": true,

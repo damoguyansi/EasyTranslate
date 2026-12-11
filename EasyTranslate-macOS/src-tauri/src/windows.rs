@@ -40,7 +40,23 @@ pub fn ensure_popup(app: &AppHandle) -> Result<WebviewWindow, String> {
     .build()
     .map_err(|e| e.to_string())?;
     attach_popup_behaviour(app);
+    apply_round_corners(app, window.label(), 13.0);
     Ok(window)
+}
+
+/// 异步给窗口内容加原生圆角（AppKit 操作必须主线程）。
+fn apply_round_corners(app: &AppHandle, label: &str, radius: f64) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let Ok(pointer) = window.ns_window() else {
+        return;
+    };
+    let pointer = pointer as usize;
+    let app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        et_macos::windows::set_rounded_corners(pointer as *mut std::ffi::c_void, radius);
+    });
 }
 
 fn popup_window(app: &AppHandle) -> Result<WebviewWindow, String> {

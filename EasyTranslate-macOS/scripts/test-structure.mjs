@@ -105,6 +105,19 @@ test('版本号三处一致', () => {
   assert.match(cargo, /version = "4\.0\.0"/);
 });
 
+test('首页可编辑与窗口圆角', () => {
+  assert.ok(existsSync(join(root, 'src/app/home.js')), '缺少首页布局模块');
+  const home = read('src/app/home.js');
+  assert.ok(home.includes('normalizeHomeTabs'));
+  assert.ok(home.includes('tab-overflow'));
+  assert.ok(home.includes('home:edit'));
+  const main = read('src/popup/main.js');
+  assert.ok(main.includes('initHome'));
+  assert.ok(read('src-tauri/src/store.rs').includes('homeTabs'));
+  assert.ok(read('src-tauri/src/windows.rs').includes('apply_round_corners'));
+  assert.ok(read('src-tauri/crates/et-macos/src/windows.rs').includes('set_rounded_corners'));
+});
+
 test('截图覆盖层：OCR 入口与双层画布', () => {
   const html = read('src/capture/index.html');
   assert.ok(html.includes('data-act="text"'), '缺少 OCR 按钮');

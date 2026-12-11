@@ -136,6 +136,32 @@ pub fn activate_app_at(x: f64, y: f64) -> bool {
     false
 }
 
+/// 给窗口内容视图设置 macOS 风格圆角（continuous 曲线，视觉上与原生窗口一致）。
+pub fn set_rounded_corners(window: *mut std::ffi::c_void, radius: f64) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::NSWindow;
+
+    if window.is_null() {
+        return;
+    }
+    let ns_window: &NSWindow = unsafe { &*(window as *const NSWindow) };
+    let Some(content) = ns_window.contentView() else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![&content, setWantsLayer: true];
+        let layer: *mut AnyObject = msg_send![&content, layer];
+        if layer.is_null() {
+            return;
+        }
+        let _: () = msg_send![layer, setCornerRadius: radius];
+        let _: () = msg_send![layer, setMasksToBounds: true];
+        let curve = objc2_foundation::NSString::from_str("continuous");
+        let _: () = msg_send![layer, setCornerCurve: &*curve];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
