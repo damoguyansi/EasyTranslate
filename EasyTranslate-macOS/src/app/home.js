@@ -3,30 +3,9 @@
 
 import { api } from '../ui/api.js';
 import { toast, openDialog } from '../ui/dom.js';
+import { DEFAULT_HOME_TABS, FEATURES, MAX_TABS, normalizeHomeTabs } from './home-core.js';
 
-export const FEATURES = [
-  { id: 'translate', label: '翻译' },
-  { id: 'password', label: '密码' },
-  { id: 'auth', label: 'Auth' },
-  { id: 'json', label: 'JSON' },
-  { id: 'codec', label: '编码' }
-];
-
-export const DEFAULT_HOME_TABS = FEATURES.map((feature) => feature.id);
-const MAX_TABS = 5;
-
-export function normalizeHomeTabs(value) {
-  const list = Array.isArray(value) ? value.map(String) : [];
-  const seen = new Set();
-  const result = [];
-  for (const id of list) {
-    if (!FEATURES.some((feature) => feature.id === id) || seen.has(id)) continue;
-    seen.add(id);
-    result.push(id);
-    if (result.length >= MAX_TABS) break;
-  }
-  return result;
-}
+export { FEATURES, DEFAULT_HOME_TABS, MAX_TABS, normalizeHomeTabs };
 
 export function initHome({ container, settings, onChange }) {
   let order = normalizeHomeTabs(settings.homeTabs);
