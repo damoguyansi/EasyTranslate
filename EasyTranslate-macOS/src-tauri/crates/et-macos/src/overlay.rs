@@ -51,6 +51,7 @@ struct OverlayIvars {
     tool: Cell<Tool>,
     shapes: RefCell<Vec<NativeShape>>,
     current: RefCell<Option<NativeShape>>,
+    mouse: Cell<NSPoint>,
 }
 
 fn blue() -> Retained<NSColor> {
@@ -407,6 +408,15 @@ define_class!(
             self.setNeedsDisplay(true);
         }
 
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            if self.ivars().dragging.get() {
+                return;
+            }
+            self.ivars().mouse.set(event.locationInWindow());
+            self.setNeedsDisplay(true);
+        }
+
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             self.ivars().dragging.set(false);
@@ -488,6 +498,46 @@ define_class!(
             }
             if let Some(shape) = self.ivars().current.borrow().as_ref() {
                 stroke_shape(shape);
+            }
+            // 放大镜：跟随鼠标，4× 放大并显示坐标
+            if !self.ivars().dragging.get() && self.ivars().tool.get() == Tool::None {
+                let mouse = self.ivars().mouse.get();
+                if mouse.x > 0.0 || mouse.y > 0.0 {
+                    let loupe_w = 132.0;
+                    let loupe_h = 96.0;
+                    let mut loupe_x = mouse.x + 20.0;
+                    let mut loupe_y = mouse.y - loupe_h / 2.0;
+                    if loupe_x + loupe_w > bounds.size.width - 8.0 {
+                        loupe_x = mouse.x - loupe_w - 20.0;
+                    }
+                    if loupe_y < 8.0 {
+                        loupe_y = 8.0;
+                    }
+                    if loupe_y + loupe_h > bounds.size.height - 8.0 {
+                        loupe_y = bounds.size.height - loupe_h - 8.0;
+                    }
+                    let loupe = NSRect::new(NSPoint::new(loupe_x, loupe_y), NSSize::new(loupe_w, loupe_h));
+                    let src_w = loupe_w / 4.0;
+                    let src_h = loupe_h / 4.0;
+                    image.drawInRect_fromRect_operation_fraction(
+                        loupe,
+                        NSRect::new(
+                            NSPoint::new(mouse.x - src_w / 2.0, mouse.y - src_h / 2.0),
+                            NSSize::new(src_w, src_h),
+                        ),
+                        NSCompositingOperation::SourceOver,
+                        1.0,
+                    );
+                    NSColor::colorWithWhite_alpha(1.0, 0.9).setStroke();
+                    let loupe_path = NSBezierPath::bezierPathWithRect(loupe);
+                    loupe_path.setLineWidth(1.5);
+                    loupe_path.stroke();
+                    draw_overlay_text(
+                        &format!("{:.0}, {:.0}", mouse.x, mouse.y),
+                        NSPoint::new(loupe_x + 6.0, loupe_y - 18.0),
+                        11.0,
+                    );
+                }
             }
             if selection.size.width > 1.0 && selection.size.height > 1.0 {
                 let active = self.ivars().tool.get();
@@ -579,6 +629,7 @@ pub struct OverlayConfig<'a> {
     pub height: f64,
     pub preset: Option<(f64, f64, f64, f64)>,
     pub preset_shapes: Vec<NativeShape>,
+    pub initial_mouse: Option<(f64, f64)>,
 }
 
 /// 显示原生覆盖层；屏幕坐标为左上原点，尺寸单位为点。
@@ -595,6 +646,7 @@ pub fn show(
         height,
         preset,
         preset_shapes,
+        initial_mouse,
     } = config;
     let mtm = MainThreadMarker::new().ok_or_else(|| "需在主线程".to_string())?;
     let size = NSSize::new(width, height);
@@ -638,6 +690,7 @@ pub fn show(
             | NSWindowCollectionBehavior::FullScreenAuxiliary,
     );
     window.setOpaque(true);
+    window.setAcceptsMouseMovedEvents(true);
 
     let view: Retained<OverlayView> = {
         let this = mtm.alloc::<OverlayView>().set_ivars(OverlayIvars {
@@ -648,6 +701,10 @@ pub fn show(
             tool: Cell::new(Tool::None),
             shapes: RefCell::new(preset_shapes),
             current: RefCell::new(None),
+            mouse: Cell::new(match initial_mouse {
+                Some((x, y)) => NSPoint::new(x, y),
+                None => NSPoint::new(0.0, 0.0),
+            }),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     };

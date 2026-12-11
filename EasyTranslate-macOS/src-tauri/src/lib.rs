@@ -320,6 +320,7 @@ pub fn run() {
                             height: size.1,
                             preset,
                             preset_shapes,
+                            initial_mouse: if test_mode { Some((600.0, 700.0)) } else { None },
                         };
                         if let Err(error) = et_macos::overlay::show(config, on_copy, on_cancel) {
                             eprintln!("[native-overlay] failed: {error}");
