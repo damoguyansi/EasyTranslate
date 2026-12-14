@@ -228,33 +228,6 @@ pub fn run() {
                 });
             }
 
-            // 开发自检：ET_SYNC_BROWSE_TEST=1 在真实 WebView 中打开设置→选择→内置目录浏览
-            if std::env::var_os("ET_SYNC_BROWSE_TEST").is_some() {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(2600));
-                    if let Some(window) = handle.get_webview_window("popup") {
-                        let script = r#"(async()=>{
-  const inv = window.__TAURI_INTERNALS__.invoke;
-  const log = (m) => inv('app_log', { message: 'BROWSE_TEST ' + JSON.stringify(m) });
-  try {
-    document.querySelector('#settingsBtn')?.click();
-    await new Promise((r) => setTimeout(r, 250));
-    document.querySelector('#syncPick')?.click();
-    await new Promise((r) => setTimeout(r, 300));
-    document.querySelector('[data-browse]')?.click();
-    await new Promise((r) => setTimeout(r, 900));
-    const browser = document.querySelector('[data-browser]');
-    const rows = document.querySelectorAll('.dir-row').length;
-    const path = document.querySelector('[data-browser-path]')?.textContent || '';
-    await log({ ok: !!browser && !browser.hidden, rows, path });
-  } catch (error) { await log({ error: String(error) }); }
-})()"#;
-                        let _ = window.eval(script);
-                    }
-                });
-            }
-
             // 开发自检：ET_HOME_AUTOTEST=1 在真实 WebView 中验证首页编辑与持久化
             if std::env::var_os("ET_HOME_AUTOTEST").is_some() {
                 let handle = app.handle().clone();

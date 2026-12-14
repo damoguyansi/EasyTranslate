@@ -314,10 +314,8 @@ fn open_url(url: &str) -> CmdResult<()> {
 #[tauri::command]
 pub fn dev_flags() -> Vec<String> {
     let mut flags = Vec::new();
-    for (env, name) in [("ET_SYNC_UI_TEST", "syncui"), ("ET_HOME_AUTOTEST", "home")] {
-        if std::env::var_os(env).is_some() {
-            flags.push(name.to_string());
-        }
+    if std::env::var_os("ET_SYNC_UI_TEST").is_some() {
+        flags.push("syncui".to_string());
     }
     flags
 }

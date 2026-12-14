@@ -29,6 +29,8 @@ type CmdResult<T> = Result<T, String>;
 #[derive(Default)]
 pub struct SyncState {
     pub kek: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    /// 串行化所有同步入口，避免自动推送/手动同步并发写坏本地或远端。
+    pub lock: Mutex<()>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -52,6 +54,78 @@ fn account_ts(account: &TotpAccount) -> i64 {
     account.updated_at.unwrap_or(0)
 }
 
+#[derive(Clone, Debug)]
+pub struct KdfParams {
+    pub salt: Vec<u8>,
+    pub m: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl KdfParams {
+    fn from_config(config: &Value) -> Option<Self> {
+        let salt = B64
+            .decode(config.get("salt").and_then(Value::as_str)?)
+            .ok()?;
+        if salt.len() != 16 {
+            return None;
+        }
+        Some(Self {
+            salt,
+            m: config
+                .get("m")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_M as u64) as u32,
+            t: config
+                .get("t")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_T as u64) as u32,
+            p: config
+                .get("p")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_P as u64) as u32,
+        })
+    }
+
+    /// 新设备从远端密文里读 KDF 参数（salt 随密文存储，不是秘密）。
+    fn from_remote(raw: &Value) -> Option<Self> {
+        let salt = B64.decode(raw.get("s").and_then(Value::as_str)?).ok()?;
+        if salt.len() != 16 {
+            return None;
+        }
+        Some(Self {
+            salt,
+            m: raw
+                .get("m")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_M as u64) as u32,
+            t: raw
+                .get("t")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_T as u64) as u32,
+            p: raw
+                .get("p")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_P as u64) as u32,
+        })
+    }
+
+    fn random() -> Result<Self, String> {
+        let mut salt = vec![0u8; 16];
+        getrandom::fill(&mut salt).map_err(|_| "无法生成随机盐".to_string())?;
+        Ok(Self {
+            salt,
+            m: DEFAULT_M,
+            t: DEFAULT_T,
+            p: DEFAULT_P,
+        })
+    }
+
+    fn derive(&self, passphrase: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        derive_kek(passphrase, &self.salt, self.m, self.t, self.p)
+    }
+}
+
 fn derive_kek(
     passphrase: &str,
     salt: &[u8],
@@ -68,7 +142,7 @@ fn derive_kek(
     Ok(key)
 }
 
-fn encrypt_payload(key: &[u8], payload: &SyncPayload) -> Result<Value, String> {
+fn encrypt_payload(key: &[u8], payload: &SyncPayload, params: &KdfParams) -> Result<Value, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "同步密钥无效".to_string())?;
     let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
     let plain = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
@@ -77,6 +151,10 @@ fn encrypt_payload(key: &[u8], payload: &SyncPayload) -> Result<Value, String> {
         .map_err(|_| "同步加密失败".to_string())?;
     Ok(json!({
         "v": 1,
+        "s": B64.encode(&params.salt),
+        "m": params.m,
+        "t": params.t,
+        "p": params.p,
         "n": B64.encode(nonce),
         "d": B64.encode(encrypted),
     }))
@@ -217,9 +295,10 @@ fn remote_write_payload(
     remote: &RemoteKind,
     key: &[u8],
     payload: &SyncPayload,
+    params: &KdfParams,
     if_match: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let encrypted = encrypt_payload(key, payload)?;
+    let encrypted = encrypt_payload(key, payload, params)?;
     let bytes = serde_json::to_vec_pretty(&encrypted).map_err(|e| e.to_string())?;
     remote.write(&bytes, if_match)
 }
@@ -405,25 +484,37 @@ pub fn sync_restore(state: tauri::State<'_, AppState>) -> CmdResult<bool> {
 
 pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
     let config = config_of(state)?;
-    let salt = config
-        .get("salt")
-        .and_then(Value::as_str)
+    let enabled = config.get("enabled").and_then(Value::as_bool) == Some(true);
+    let remote_params = if enabled {
+        remote_for(state).ok().and_then(|(remote, _)| {
+            remote.read().ok().flatten().and_then(|(bytes, _)| {
+                serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|raw| KdfParams::from_remote(&raw))
+            })
+        })
+    } else {
+        None
+    };
+    let params = remote_params
+        .clone()
+        .or_else(|| KdfParams::from_config(&config))
         .ok_or_else(|| "尚未启用同步".to_string())?;
-    let salt = B64.decode(salt).map_err(|_| "同步配置损坏".to_string())?;
-    let m = config
-        .get("m")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_M as u64) as u32;
-    let t = config
-        .get("t")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_T as u64) as u32;
-    let p = config
-        .get("p")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_P as u64) as u32;
-    let key = derive_kek(passphrase, &salt, m, t, p)?;
-    if config.get("enabled").and_then(Value::as_bool) == Some(true) {
+    let key = params.derive(passphrase)?;
+    if let Some(remote_params) = remote_params {
+        if let Ok(mut store) = state.store.lock() {
+            store.update_settings(&json!({
+                "sync": {
+                    "salt": B64.encode(&remote_params.salt),
+                    "m": remote_params.m,
+                    "t": remote_params.t,
+                    "p": remote_params.p,
+                }
+            }));
+            store.flush();
+        }
+    }
+    if enabled {
         if let Ok((remote, _)) = remote_for(state) {
             let _ = remote_read_payload(&remote, &key);
         }
@@ -444,6 +535,11 @@ pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
 }
 
 pub fn sync_now(state: &AppState) -> CmdResult<Value> {
+    let _guard = state
+        .sync
+        .lock
+        .lock()
+        .map_err(|_| "同步状态不可用".to_string())?;
     match sync_now_inner(state) {
         Ok(result) => {
             if let Ok(mut store) = state.store.lock() {
@@ -475,6 +571,8 @@ fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
         .clone()
         .ok_or_else(|| "同步已锁定，请先输入同步口令".to_string())?;
     let (remote, config) = remote_for(state)?;
+    let params =
+        KdfParams::from_config(&config).ok_or_else(|| "同步配置损坏（缺少 salt）".to_string())?;
     let last_sync = config.get("lastSync").and_then(Value::as_i64).unwrap_or(0);
 
     for _attempt in 0..3 {
@@ -516,7 +614,7 @@ fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
             store.flush();
         }
         let payload = current_payload(state, &merged, &merged_tombstones);
-        match remote_write_payload(&remote, &key, &payload, etag.as_deref()) {
+        match remote_write_payload(&remote, &key, &payload, &params, etag.as_deref()) {
             Ok(_) => {
                 return Ok(json!({
                     "accounts": merged.len(),
@@ -682,6 +780,7 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
                 format!("WebDAV · {url}")
             }
         }
+        "" if config.get("dir").and_then(Value::as_str).is_some() => "本地文件夹（旧）".to_string(),
         "" => "未配置".to_string(),
         _ => "本地文件夹（旧）".to_string(),
     };
@@ -757,33 +856,70 @@ pub async fn sync_enable(
     let label = remote.label();
     remote.test()?;
 
-    let mut salt = [0u8; 16];
-    getrandom::fill(&mut salt).map_err(|_| "无法生成随机盐".to_string())?;
-    let key = derive_kek(&passphrase, &salt, DEFAULT_M, DEFAULT_T, DEFAULT_P)?;
+    // KDF 参数随密文存储：新设备可直接从远端取 salt，不再依赖本机配置
+    let existing = config_of(&state)?;
+    let remote_raw = remote.read()?;
+    let params = match &remote_raw {
+        Some((bytes, _)) => {
+            let raw: Value =
+                serde_json::from_slice(bytes).map_err(|e| format!("同步文件格式无效：{e}"))?;
+            KdfParams::from_remote(&raw)
+                .or_else(|| KdfParams::from_config(&existing))
+                .ok_or_else(|| {
+                    "云端文件来自旧版本且缺少 salt；请先在原电脑升级并重新同步".to_string()
+                })?
+        }
+        None => KdfParams::from_config(&existing).unwrap_or(KdfParams::random()?),
+    };
+    let key = params.derive(&passphrase)?;
 
     // 先确认远端是否已有数据、口令是否匹配；绝不盲目覆盖
-    if let Err(error) = remote_read_payload(&remote, &key) {
-        if error.contains("口令不正确") || error.contains("文件已损坏") {
+    if let Some((bytes, _)) = &remote_raw {
+        let raw: Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("同步文件格式无效：{e}"))?;
+        if decrypt_payload(&key, &raw).is_err() {
             return Err(
                 "云端已有同步数据，但同步口令不一致。请输入该云端原来的口令；如已无法找回，请先备份后清空云端 auth.sync 再启用"
                     .to_string(),
             );
         }
-        return Err(error);
     }
     normalize_local_timestamps(&state)?;
 
-    {
+    // 先写钥匙串，失败则不落配置
+    let mut wrote_password = false;
+    if kind == "webdav" {
+        if let Some(password) = password.as_deref().filter(|value| !value.is_empty()) {
+            remember_webdav_password(password)?;
+            wrote_password = true;
+        }
+    } else {
+        forget_webdav_password();
+    }
+    if remember {
+        if let Err(error) = remember_key(&key) {
+            if wrote_password {
+                forget_webdav_password();
+            }
+            return Err(error);
+        }
+    } else {
+        forget_key();
+    }
+
+    let save_result = (|| -> CmdResult<()> {
         let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
         let mut sync = json!({
             "enabled": true,
             "kind": kind,
-            "salt": B64.encode(salt),
-            "m": DEFAULT_M,
-            "t": DEFAULT_T,
-            "p": DEFAULT_P,
+            "salt": B64.encode(&params.salt),
+            "m": params.m,
+            "t": params.t,
+            "p": params.p,
             "lastSync": now_ms(),
             "lastError": Value::Null,
+            "lastConflicts": [],
+            "pendingConflicts": [],
             "remember": remember,
         });
         if kind == "webdav" {
@@ -794,19 +930,18 @@ pub async fn sync_enable(
         }
         store.update_settings(&json!({ "sync": sync }));
         store.flush();
-    }
-    if kind == "webdav" {
-        if let Some(password) = password {
-            remember_webdav_password(&password)?;
+        Ok(())
+    })();
+    if let Err(error) = save_result {
+        if wrote_password {
+            forget_webdav_password();
         }
-    } else {
-        forget_webdav_password();
+        if remember {
+            forget_key();
+        }
+        return Err(error);
     }
-    if remember {
-        let _ = remember_key(&key);
-    } else {
-        forget_key();
-    }
+
     *state
         .sync
         .kek
@@ -821,7 +956,7 @@ pub async fn sync_enable(
             "conflicts": result.get("conflicts").and_then(Value::as_u64).unwrap_or(0),
         })),
         Err(error) => {
-            // 首次同步失败：回滚到未启用，避免留下半配置状态
+            // 首次同步失败：回滚配置与运行时密钥；WebDAV 凭据保留，便于重试
             if let Ok(mut store) = state.store.lock() {
                 store.update_settings(&json!({
                     "sync": { "enabled": false, "lastError": error.clone() }
@@ -832,7 +967,6 @@ pub async fn sync_enable(
                 *kek = None;
             }
             forget_key();
-            forget_webdav_password();
             Err(error)
         }
     }
@@ -840,6 +974,11 @@ pub async fn sync_enable(
 
 #[tauri::command]
 pub async fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    let _guard = state
+        .sync
+        .lock
+        .lock()
+        .map_err(|_| "同步状态不可用".to_string())?;
     let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
     store.update_settings(&json!({
         "sync": { "enabled": false, "lastSync": 0 }
@@ -879,6 +1018,15 @@ mod tests {
     fn folder(dir: &Path) -> RemoteKind {
         RemoteKind::Folder {
             dir: dir.to_path_buf(),
+        }
+    }
+
+    fn test_params() -> KdfParams {
+        KdfParams {
+            salt: b"0123456789abcdef".to_vec(),
+            m: 4096,
+            t: 1,
+            p: 1,
         }
     }
 
@@ -1068,6 +1216,27 @@ mod tests {
     }
 
     #[test]
+    fn kdf_params_travel_with_ciphertext() {
+        let params = test_params();
+        let key = params.derive("pass phrase").unwrap();
+        let payload = SyncPayload {
+            v: 1,
+            updated_at: 1,
+            accounts: vec![account("a", 1, "AAA")],
+            tombstones: BTreeMap::new(),
+        };
+        let encrypted = encrypt_payload(&key, &payload, &params).unwrap();
+        let parsed = KdfParams::from_remote(&encrypted).unwrap();
+        assert_eq!(parsed.salt, params.salt);
+        assert_eq!(parsed.m, params.m);
+        let key_b = parsed.derive("pass phrase").unwrap();
+        assert_eq!(
+            decrypt_payload(&key_b, &encrypted).unwrap().accounts.len(),
+            1
+        );
+    }
+
+    #[test]
     fn normalizes_missing_timestamps_to_created_at() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1103,7 +1272,7 @@ mod tests {
             accounts: vec![account("a", 1, "AAA")],
             tombstones: BTreeMap::new(),
         };
-        remote_write_payload(&folder(&dir), &key_a, &payload, None).unwrap();
+        remote_write_payload(&folder(&dir), &key_a, &payload, &test_params(), None).unwrap();
         let error = remote_read_payload(&folder(&dir), &key_b).unwrap_err();
         assert!(error.contains("口令不正确") || error.contains("文件已损坏"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1136,7 +1305,14 @@ mod tests {
             accounts: vec![account("a", 120, "REMOTE")],
             tombstones: BTreeMap::new(),
         };
-        remote_write_payload(&folder(&sync_dir), &key, &remote_payload, None).unwrap();
+        remote_write_payload(
+            &folder(&sync_dir),
+            &key,
+            &remote_payload,
+            &test_params(),
+            None,
+        )
+        .unwrap();
 
         let mut device_b = AppState::new(root.join("store-b"));
         device_b.vault = crate::auth::Vault::with_test_key(vec![8u8; 32]);
@@ -1213,7 +1389,7 @@ mod tests {
             accounts: vec![account("a", 1, "AAA")],
             tombstones: BTreeMap::new(),
         };
-        let encrypted = encrypt_payload(&key, &payload).unwrap();
+        let encrypted = encrypt_payload(&key, &payload, &test_params()).unwrap();
         let decrypted = decrypt_payload(&key, &encrypted).unwrap();
         assert_eq!(decrypted.accounts.len(), 1);
         let bad = derive_kek("wrong passphrase", b"0123456789abcdef", 4096, 1, 1).unwrap();
