@@ -5,6 +5,7 @@ mod auth_commands;
 mod capture;
 mod commands;
 mod drag;
+mod json_docs;
 mod legacy_crypto;
 mod net;
 pub mod selftest;
@@ -108,6 +109,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -225,6 +227,19 @@ pub fn run() {
                 });
             }
 
+            // 开发自检：ET_SYNC_PICK_TEST=1 直接调用系统目录选择器，验证是否弹出
+            if std::env::var_os("ET_SYNC_PICK_TEST").is_some() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2600));
+                    if let Some(window) = handle.get_webview_window("popup") {
+                        let _ = window.eval(
+                            "window.__TAURI_INTERNALS__.invoke('sync_pick_dir').then((r)=>window.__TAURI_INTERNALS__.invoke('app_log',{message:'SYNC_PICK '+JSON.stringify(r)})).catch((e)=>window.__TAURI_INTERNALS__.invoke('app_log',{message:'SYNC_PICK_ERR '+e}))",
+                        );
+                    }
+                });
+            }
+
             // 开发自检：ET_HOME_AUTOTEST=1 在真实 WebView 中验证首页编辑与持久化
             if std::env::var_os("ET_HOME_AUTOTEST").is_some() {
                 let handle = app.handle().clone();
@@ -312,6 +327,8 @@ pub fn run() {
             tools::hash_text,
             tools::password_generate,
             tools::json_parse,
+            tools::json_doc_put,
+            tools::json_doc_drop,
             tools::json_query,
             tools::json_schema_validate,
             tools::json_schema_infer,
@@ -321,9 +338,11 @@ pub fn run() {
             tools::json_table,
             tools::json_flatten,
             tools::json_unflatten,
+            tools::json_path,
             auth_commands::auth_list,
             sync::sync_status,
             sync::sync_pick_dir,
+            sync::sync_default_dir,
             sync::sync_enable,
             sync::sync_disable,
             sync::sync_unlock,

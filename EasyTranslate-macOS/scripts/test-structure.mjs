@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(root, p), 'utf8');
+const readRepo = (p) => readFileSync(join(root, '..', p), 'utf8');
 
 function walk(dir = 'src') {
   const out = [];
@@ -124,6 +125,8 @@ test('Auth 加密同步后端与设置入口', () => {
   assert.ok(read('src/popup/settings.js').includes('lastError'), '设置页未展示同步失败');
   assert.ok(sync.includes('sync_resolve'), '缺少冲突解决命令');
   assert.ok(read('src/popup/settings.js').includes('sync_resolve'), '设置页缺少冲突处理');
+  assert.ok(read('src/popup/settings.js').includes('sync_default_dir'), '缺少默认同步目录');
+  assert.ok(read('src/popup/settings.js').includes('data-dir'), '缺少手动路径输入');
 });
 
 test('首页可编辑与窗口圆角', () => {
@@ -194,7 +197,17 @@ test('弹窗结构与拖动/标签改造已落地', () => {
   const drag = read('src/app/drag.js');
   assert.ok(drag.includes('popup_drag_start'));
   assert.ok(drag.includes('popup_drag_move'), '缺少弹窗拖动移动');
-  assert.ok(!drag.includes('requestAnimationFrame'), '拖动应即时发送以降低延迟');
+  assert.ok(drag.includes('requestAnimationFrame'), 'pointermove 必须 rAF 合帧，不能逐帧 IPC');
+  assert.ok(drag.includes('DRAG_TIMEOUT_MS = 15000'), '缺少 15s 兜底结束');
+  assert.ok(drag.includes('popup_reset_position'), '缺少双击复位命令');
+  const moveBlock = drag.slice(drag.indexOf("addEventListener('pointermove'"), drag.indexOf('async function end'));
+  assert.ok(!moveBlock.includes("api.invoke('popup_drag_move'"), 'pointermove 中不应直接 invoke move');
+  const dragRust = read('src-tauri/src/drag.rs');
+  assert.ok(dragRust.includes('pointer_point'), '跨屏夹取必须使用指针位置');
+  assert.ok(dragRust.includes('normalize_position'), 'popupPosition 必须是归一化坐标');
+  assert.ok(dragRust.includes('screenId'), 'popupPosition 必须保存 screenId');
+  assert.ok(dragRust.includes('Duration::from_millis(8)'), 'Rust 侧需要 8ms 位移合并');
+  assert.ok(read('src-tauri/src/windows.rs').includes('ScaleFactorChanged'), '分辨率变化未触发回正');
   assert.ok(read('src/workspace/main.js').includes('window_start_drag'), '工作台应使用原生拖动');
   assert.ok(!/setAttribute\(\s*'data-tauri-drag-region'/.test(drag), '不使用聚焦相关的系统拖动');
 });
@@ -230,4 +243,121 @@ test('打包资源与签名材料存在', () => {
   assert.ok(!entitlements.includes('apple-events'), 'Apple Events 权限应已移除');
   const info = statSync(join(root, 'src-tauri/Cargo.toml'));
   assert.ok(info.isFile());
+});
+
+test('JSON 大文档：docId 文档池 + async spawn_blocking + generation/stats', () => {
+  const tools = read('src-tauri/src/tools.rs');
+  for (const command of [
+    'json_query',
+    'json_schema_validate',
+    'json_diff',
+    'json_convert',
+    'json_table',
+    'json_repair',
+    'json_format'
+  ]) {
+    assert.match(
+      tools,
+      new RegExp(`pub async fn ${command}\\(`),
+      `${command} 必须是 async 命令`
+    );
+  }
+  assert.ok(tools.includes('spawn_blocking'), '缺少 spawn_blocking');
+  assert.ok(tools.includes('JSON_TIMEOUT'), '缺少超时');
+  assert.ok(tools.includes('cancelled_response'), '缺少 generation 覆盖旧结果');
+  assert.ok(tools.includes('"stats"') && tools.includes('"nodes"'), '缺少统一 stats');
+  assert.ok(tools.includes('pub async fn json_doc_put'), '缺少文档池写入命令');
+  assert.ok(tools.includes('pub fn json_path'), '缺少 json_path 命令');
+
+  const docs = read('src-tauri/src/json_docs.rs');
+  assert.ok(docs.includes('MAX_DOCS'));
+  assert.ok(docs.includes('JsonRuns'));
+  assert.ok(read('src-tauri/src/lib.rs').includes('tools::json_doc_put'));
+  assert.ok(read('src-tauri/src/lib.rs').includes('tools::json_path'));
+
+  const bridge = read('src/app/bridge.js');
+  assert.ok(bridge.includes('const docArg'), 'bridge 缺少 docId/text 适配');
+  assert.ok(bridge.includes("'json:doc-put'"));
+  assert.ok(bridge.includes("'json:path'"));
+
+  const main = read('src/workspace/main.js');
+  assert.ok(main.includes("api.invoke('json:parse'"), '工作台应通过 parse 建立文档池');
+  assert.ok(main.includes('docState'));
+  assert.ok(main.includes("api.invoke('json:doc-put'"));
+  assert.ok(main.includes("api.invoke('json:path'"));
+
+  const panel = read('src/workspace/json-tools.js');
+  assert.ok(panel.includes('getDocArg'), '工具面板必须传 docId');
+  assert.ok(panel.includes('statsLabel'), '工具面板必须显示 stats');
+});
+
+test('§5.14 契约：Smart 格式、json_path、表格排序/筛选/单元格复制', () => {
+  const tools = read('src-tauri/src/tools.rs');
+  assert.ok(tools.includes('FormatStyle::parse'), 'json_format 缺少 style 参数');
+  assert.ok(tools.includes('to_table_query'), 'json_table 未接排序/筛选');
+  assert.ok(tools.includes('node_path'), 'json_path 未接路径转换');
+
+  const format = read('src-tauri/crates/et-core/src/json/format.rs');
+  assert.ok(format.includes('FormatStyle::Smart'));
+  assert.ok(format.includes('pub fn format_smart'));
+  const table = read('src-tauri/crates/et-core/src/json/table.rs');
+  assert.ok(table.includes('sort'));
+  assert.ok(table.includes('filter'));
+  assert.ok(table.includes('matched'));
+  assert.ok(existsSync(join(root, 'src-tauri/crates/et-core/src/json/path.rs')));
+
+  const html = read('src/workspace/index.html');
+  assert.ok(html.includes('id="smart"'), '缺少 Smart 格式按钮');
+  assert.ok(html.includes('id="pathJson"') && html.includes('id="pathJq"'), '缺少 JSONPath/jq 按钮');
+  const panel = read('src/workspace/json-tools.js');
+  assert.ok(panel.includes('tFilter'), '表格缺少筛选');
+  assert.ok(panel.includes('data-sort'), '表格缺少排序');
+  assert.ok(panel.includes('data-copy'), '表格缺少单元格复制');
+  assert.ok(panel.includes('requestData') || panel.includes('json:table'), '表格未走 Rust');
+});
+
+test('文档、性能口径与 CI 配置一致', () => {
+  const readme = read('README.md');
+  assert.ok(readme.includes('release-macos.yml'));
+  assert.ok(!readme.includes('release-macos-tauri.yml'));
+  assert.ok(readme.includes('110 项'), 'README 测试数量应为 110（app 28 + et-core 68 + et-macos 14）');
+  assert.ok(!readme.includes('待接入'), '双击复位不应再写待接入');
+  assert.ok(readme.includes('范围变更'), '缺少 Auth 同步范围变更说明');
+
+  const perf = read('docs/performance.md');
+  assert.ok(perf.includes('158'));
+  assert.ok(!perf.includes('137 ms'), '性能文档仍有旧 p50=137');
+  assert.ok(perf.includes('19.1'));
+  assert.ok(!perf.includes('17.9'), '性能文档仍有旧 dmg 体积');
+  assert.ok(perf.includes('--runs 20'), '性能文档应说明多次采样');
+  assert.ok(perf.includes('WebKit'), '性能文档应标注 RSS 统计口径');
+  assert.ok(perf.includes('延期'), '性能文档应标注 SCK/原生钉图延期');
+
+  for (const file of ['docs/json-features.md', 'docs/migration.md', 'docs/release.md']) {
+    assert.ok(existsSync(join(root, file)), `缺少 ${file}`);
+  }
+  const cutover = read('docs/cutover.md');
+  assert.ok(cutover.includes('[x]'), 'cutover 前置条件应如实勾选');
+  assert.ok(cutover.includes('[ ]'), 'cutover 未验证项应保留空勾选框');
+  assert.ok(!cutover.includes('已完成）\n\n> 2026-12：已执行切换。'), 'cutover 标题不应笼统写已完成');
+
+  const ci = readRepo('.github/workflows/ci.yml');
+  assert.ok(!ci.includes('ci-tauri.yml'));
+  assert.ok(ci.includes('cargo deny check'), 'CI 缺少 cargo deny');
+  assert.ok(ci.includes('check-dmg-size.sh'), 'CI 缺少 dmg 体积检查');
+  const release = readRepo('.github/workflows/release-macos.yml');
+  assert.ok(release.includes('check-dmg-size.sh'), '发布流程缺少 dmg 体积检查');
+  assert.ok(existsSync(join(root, 'deny.toml')), '缺少 deny.toml');
+});
+
+test('安全：签名凭据不入库，滚动提示不启动 osascript', () => {
+  const ignore = read('.gitignore');
+  assert.ok(ignore.includes('signing/*.p12'));
+  assert.ok(ignore.includes('signing/p12-password.txt'));
+  assert.ok(read('signing/README.md').includes('secrets'));
+
+  const capture = read('src-tauri/src/capture.rs');
+  assert.ok(!capture.includes('osascript'), '滚动截图不应启动 osascript');
+  assert.ok(capture.includes('.notification()'), '滚动截图应使用 Rust 原生通知');
+  assert.ok(read('src-tauri/Cargo.toml').includes('tauri-plugin-notification'));
 });

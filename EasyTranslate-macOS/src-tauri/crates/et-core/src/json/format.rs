@@ -156,7 +156,166 @@ pub fn minify_preserving_scalars(text: &str) -> Option<String> {
     Some(tokens.concat())
 }
 
+/// 排版风格：pretty（默认逐层缩进）与 smart（短标量容器保持单行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatStyle {
+    Pretty,
+    Smart,
+}
+
+impl FormatStyle {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "" | "pretty" | "indent" => Some(Self::Pretty),
+            "smart" | "compact" => Some(Self::Smart),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pretty => "pretty",
+            Self::Smart => "smart",
+        }
+    }
+}
+
+const SMART_MAX_WIDTH: usize = 100;
+
+fn inline_json(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            let body = items.iter().map(inline_json).collect::<Vec<_>>().join(", ");
+            format!("[{body}]")
+        }
+        Value::Object(map) => {
+            let body = map
+                .iter()
+                .map(|(key, value)| {
+                    let key = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
+                    format!("{key}: {}", inline_json(value))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{{body}}}")
+        }
+        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+    }
+}
+
+/// 标量容器（数组/对象的直接子项都是标量）才允许 smart 单行。
+fn is_flat(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .all(|item| !item.is_array() && !item.is_object()),
+        Value::Object(map) => map
+            .values()
+            .all(|item| !item.is_array() && !item.is_object()),
+        _ => true,
+    }
+}
+
+fn write_smart(value: &Value, unit: &str, level: usize, out: &mut String) {
+    let container = value.is_array() || value.is_object();
+    let empty = match value {
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    };
+    if !container || empty {
+        out.push_str(&inline_json(value));
+        return;
+    }
+    let inline = inline_json(value);
+    let pad = unit.repeat(level);
+    // 顶层始终展开；嵌套容器只有在“扁平且单行不超宽”时才保持一行。
+    let keep_inline = level > 0
+        && is_flat(value)
+        && inline.chars().count() + pad.chars().count() <= SMART_MAX_WIDTH;
+    if keep_inline {
+        out.push_str(&inline);
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            out.push_str("[\n");
+            for (index, item) in items.iter().enumerate() {
+                out.push_str(&unit.repeat(level + 1));
+                write_smart(item, unit, level + 1, out);
+                if index + 1 < items.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(&pad);
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push_str("{\n");
+            for (index, (key, item)) in map.iter().enumerate() {
+                out.push_str(&unit.repeat(level + 1));
+                let key = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
+                out.push_str(&key);
+                out.push_str(": ");
+                write_smart(item, unit, level + 1, out);
+                if index + 1 < map.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(&pad);
+            out.push('}');
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Smart 紧凑排版：短标量数组/小对象保持单行，结构层仍保留缩进。
+pub fn format_smart(value: &Value, indent: &str) -> Result<String, JsonError> {
+    let unit =
+        String::from_utf8(indent_bytes(indent).to_vec()).unwrap_or_else(|_| "  ".to_string());
+    let mut out = String::with_capacity(128);
+    write_smart(value, &unit, 0, &mut out);
+    Ok(out)
+}
+
 pub fn format_json(text: &str, indent: &str, sort_keys: bool) -> Result<FormatOutcome, JsonError> {
+    format_json_style(text, indent, sort_keys, FormatStyle::Pretty)
+}
+
+pub fn format_json_style(
+    text: &str,
+    indent: &str,
+    sort_keys: bool,
+    style: FormatStyle,
+) -> Result<FormatOutcome, JsonError> {
+    if style == FormatStyle::Smart {
+        return match parse_smart(text) {
+            Ok(Parsed { value, unwrapped }) => {
+                let value = if sort_keys {
+                    sort_keys_deep(value)
+                } else {
+                    value
+                };
+                Ok(FormatOutcome {
+                    text: format_smart(&value, indent)?,
+                    unwrapped,
+                    loose: false,
+                    error: None,
+                })
+            }
+            Err(error) => match format_loose(text, indent) {
+                Some(text) => Ok(FormatOutcome {
+                    text,
+                    unwrapped: 0,
+                    loose: true,
+                    error: Some(error),
+                }),
+                None => Err(error),
+            },
+        };
+    }
     // 严格 JSON 且不需要排序：走保真路径，保留大整数/原始字符串
     if !sort_keys && serde_json::from_str::<serde_json::Value>(text).is_ok() {
         if let Some(preserved) = format_preserving_scalars(text, indent) {
@@ -435,6 +594,41 @@ mod tests {
         assert_eq!(sorted.text, "{\n  \"a\": 2,\n  \"b\": 1\n}");
         let tabbed = format_json(r#"{"a":[1]}"#, "tab", false).unwrap();
         assert!(tabbed.text.contains("\n\t"));
+    }
+
+    #[test]
+    fn smart_keeps_flat_containers_on_one_line() {
+        let text = r#"{"name":"ET","tags":["a","b","c"],"meta":{"ok":true,"count":2},"nested":{"deep":{"x":1}}}"#;
+        let out = format_json_style(text, "2", false, FormatStyle::Smart).unwrap();
+        assert!(!out.loose);
+        assert!(
+            out.text.starts_with("{\n  \"name\": \"ET\","),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains("\"tags\": [\"a\", \"b\", \"c\"]"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains("\"meta\": {\"ok\": true, \"count\": 2}"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("\"deep\": {\"x\": 1}"), "{}", out.text);
+        assert_eq!(FormatStyle::parse("smart"), Some(FormatStyle::Smart));
+        assert_eq!(FormatStyle::parse("pretty"), Some(FormatStyle::Pretty));
+        assert_eq!(FormatStyle::parse("unknown"), None);
+    }
+
+    #[test]
+    fn smart_expands_long_arrays() {
+        let long: Vec<String> = (0..40).map(|i| format!("\"item-{i}\"")).collect();
+        let text = format!("{{\"items\":[{}]}}", long.join(","));
+        let out = format_json_style(&text, "2", false, FormatStyle::Smart).unwrap();
+        assert!(out.text.contains("\"items\": [\n"));
+        assert!(out.text.lines().count() > 10);
     }
 
     #[test]

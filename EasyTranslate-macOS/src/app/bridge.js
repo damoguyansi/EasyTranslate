@@ -6,6 +6,14 @@ import { listen } from '@tauri-apps/api/event';
 
 const isTauri = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 
+/** docId 形如 `doc-<seq>-<clock>`；其余字符串按文本兼容入口处理。 */
+const isDocId = (value) => typeof value === 'string' && /^doc-[0-9a-f]+-[0-9a-f]+$/.test(value);
+const docArg = (value) => (isDocId(value) ? { docId: value } : { text: value == null ? '' : String(value) });
+const diffArg = (value, field) =>
+  isDocId(value)
+    ? { [`${field}DocId`]: value }
+    : { [field]: value == null ? '' : String(value) };
+
 /** 旧通道 → 新命令的参数适配（按位置参数转命名参数）。 */
 const LEGACY = {
   'settings:get': () => ['settings_get', {}],
@@ -74,23 +82,41 @@ const LEGACY = {
   // 编码（Rust 侧统一实现）
   'codec:convert': (mode, direction, text, urlSafe) => ['codec_convert', { mode, direction, text, urlSafe }],
 
-  // JSON（Rust 侧统一实现）
-  'json:validate': (text) => ['json_validate', { text }],
-  'json:format': (text, indent, sortKeys) => ['json_format', { text, indent, sortKeys }],
-  'json:minify': (text) => ['json_minify', { text }],
+  // JSON（Rust 侧统一实现）：首个参数可以是 docId，也可以是 text 兼容入口
+  'json:validate': (input) => ['json_validate', { ...docArg(input) }],
+  'json:format': (input, indent, sortKeys, style) => [
+    'json_format',
+    { ...docArg(input), indent, sortKeys, style }
+  ],
+  'json:minify': (input) => ['json_minify', { ...docArg(input) }],
   'json:escape': (text) => ['json_escape', { text }],
   'json:unescape': (text) => ['json_unescape', { text }],
-  'json:stats': (text) => ['json_stats', { text }],
+  'json:stats': (input) => ['json_stats', { ...docArg(input) }],
   'json:parse': (text, mode) => ['json_parse', { text, mode }],
-  'json:query': (text, lang, expression) => ['json_query', { text, lang, expression }],
-  'json:repair': (text) => ['json_repair', { text }],
-  'json:convert': (text, to, from) => ['json_convert', { text, to, from }],
-  'json:diff': (before, after) => ['json_diff', { before, after }],
-  'json:table': (text, limit, offset) => ['json_table', { text, limit, offset }],
-  'json:flatten': (text) => ['json_flatten', { text }],
-  'json:unflatten': (text) => ['json_unflatten', { text }],
-  'json:schema-validate': (text, schema) => ['json_schema_validate', { text, schema }],
-  'json:schema-infer': (text) => ['json_schema_infer', { text }],
+  'json:doc-put': (text, mode) => ['json_doc_put', { text, mode }],
+  'json:doc-drop': (docId) => ['json_doc_drop', { docId }],
+  'json:query': (input, lang, expression) => [
+    'json_query',
+    { ...docArg(input), lang, expression }
+  ],
+  'json:repair': (input) => ['json_repair', { ...docArg(input) }],
+  'json:convert': (input, to, from) => ['json_convert', { ...docArg(input), to, from }],
+  'json:diff': (before, after, mode) => [
+    'json_diff',
+    { ...diffArg(before, 'before'), ...diffArg(after, 'after'), mode }
+  ],
+  'json:table': (input, limit, offset, sort, desc, filter) => [
+    'json_table',
+    { ...docArg(input), limit, offset, sort, desc, filter }
+  ],
+  'json:flatten': (input) => ['json_flatten', { ...docArg(input) }],
+  'json:unflatten': (input) => ['json_unflatten', { ...docArg(input) }],
+  'json:schema-validate': (input, schema) => [
+    'json_schema_validate',
+    { ...docArg(input), schema }
+  ],
+  'json:schema-infer': (input) => ['json_schema_infer', { ...docArg(input) }],
+  'json:path': (nodeId, style, docId) => ['json_path', { nodeId, style, docId }],
 
   // 截图 / 钉图
   'capture:start': (options = {}) => ['capture_start', { mode: options?.mode }],
@@ -190,6 +216,39 @@ function createTauriApi() {
       (listeners.get(channel) || []).forEach((fn) => fn(data));
     }
   };
+}
+
+/** 浏览器预览用的 JSON 文档池（与 Rust 文档池同形，仅覆盖演示路径）。 */
+const mockDocs = {};
+let mockDocSeq = 0;
+function mockNodes(value) {
+  if (Array.isArray(value)) return 1 + value.reduce((sum, item) => sum + mockNodes(item), 0);
+  if (value && typeof value === 'object') return 1 + Object.values(value).reduce((sum, item) => sum + mockNodes(item), 0);
+  return 1;
+}
+function mockSortKeys(value) {
+  if (Array.isArray(value)) return value.map(mockSortKeys);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, mockSortKeys(value[key])]));
+  }
+  return value;
+}
+function mockJsonParse(text, mode) {
+  try {
+    const value = JSON.parse(text);
+    const docId = `doc-${(++mockDocSeq).toString(16)}-0`;
+    mockDocs[docId] = value;
+    return {
+      ok: true,
+      value,
+      mode: mode === 'auto' ? 'json' : mode,
+      docId,
+      stats: { ms: 1, bytes: text.length, nodes: mockNodes(value) },
+      textStats: { chars: text.length, lines: text.split('\n').length, bytes: text.length }
+    };
+  } catch (error) {
+    return { ok: false, error: { message: String(error.message || error) }, stats: { ms: 0, bytes: text.length, nodes: 0 } };
+  }
 }
 
 /** 浏览器预览用 mock：只覆盖 UI 打开所需的命令。 */
@@ -309,6 +368,35 @@ function createMockApi() {
       password: 'dev-Password-123',
       candidates: ['dev-Password-456', 'dev-Password-789'],
       strength: { bits: 80, level: 3, label: '强' }
+    }),
+    json_parse: ({ text = '', mode = 'auto' }) => mockJsonParse(text, mode),
+    json_doc_put: ({ text = '', mode = 'auto' }) => {
+      const parsed = mockJsonParse(text, mode);
+      return parsed.ok
+        ? { ok: true, docId: parsed.docId, mode: parsed.mode, stats: parsed.stats }
+        : parsed;
+    },
+    json_doc_drop: ({ docId }) => ({ ok: true, removed: Boolean(mockDocs[docId]) }),
+    json_query: ({ docId, text = '', lang, expression }) => {
+      const value = mockDocs[docId] || JSON.parse(text);
+      if (lang === 'jq' && expression === '.') {
+        return { ok: true, value, count: 1, stats: { ms: 1, bytes: text.length, nodes: mockNodes(value) } };
+      }
+      return { ok: false, error: { message: '浏览器预览仅支持 jq "." 示例' }, stats: { ms: 0, bytes: text.length, nodes: mockNodes(value) } };
+    },
+    json_format: ({ docId, text = '', indent = '2', sortKeys = false, style = 'pretty' }) => {
+      const value = mockDocs[docId] ?? JSON.parse(text);
+      const sorted = sortKeys ? mockSortKeys(value) : value;
+      const output = style === 'smart' ? JSON.stringify(sorted) : JSON.stringify(sorted, null, Number(indent) || 2);
+      return { ok: true, text: output, style, stats: { ms: 1, bytes: output.length, nodes: mockNodes(sorted) } };
+    },
+    json_table: () => ({ ok: false, error: { message: '浏览器预览不支持表格' }, stats: { ms: 0, bytes: 0, nodes: 0 } }),
+    json_diff: () => ({ ok: true, entries: [], count: 0, stats: { ms: 0, bytes: 0, nodes: 0 } }),
+    json_path: ({ nodeId, style = 'jsonpath' }) => ({
+      ok: true,
+      path: style === 'jq' ? nodeId.replace(/^\$/, '').replace(/\./g, '.') || '.' : nodeId,
+      style,
+      stats: { ms: 0, bytes: 0, nodes: 0 }
     })
   };
 

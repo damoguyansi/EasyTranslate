@@ -924,11 +924,20 @@ pub async fn capture_scroll(
     };
     let max_height = (rect.h * scale * 8.0) as usize;
 
-    // 提示用户开始滚动（覆盖层随后隐藏，滚动事件才能到达目标应用）
-    let _ = std::process::Command::new("osascript")
-        .arg("-e")
-        .arg("display notification \"请缓慢滚动内容\" with title \"滚动截图进行中\" subtitle \"停止滚动约 1.5 秒后自动完成\"")
-        .status();
+    // 提示用户开始滚动（覆盖层随后隐藏，滚动事件才能到达目标应用）。
+    // 使用 Tauri 原生通知插件（UserNotifications），不启动任何外部脚本子进程。
+    {
+        use tauri_plugin_notification::NotificationExt;
+        if let Err(error) = app
+            .notification()
+            .builder()
+            .title("滚动截图进行中")
+            .body("请缓慢滚动内容，停止滚动约 1.5 秒后自动完成")
+            .show()
+        {
+            tracing::warn!(%error, "发送滚动截图通知失败");
+        }
+    }
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     let monitor = et_macos::scroll_tap::ScrollMonitor::start().ok();

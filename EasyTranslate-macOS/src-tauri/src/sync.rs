@@ -651,14 +651,35 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
     }))
 }
 
+/// 推荐同步目录：优先 iCloud Drive，否则用户主目录下的 EasyTranslateSync。
 #[tauri::command]
-pub async fn sync_pick_dir(app: tauri::AppHandle) -> CmdResult<Option<String>> {
+pub fn sync_default_dir() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let icloud = Path::new(&home).join("Library/Mobile Documents/com~apple~CloudDocs");
+    if icloud.is_dir() {
+        icloud.join("EasyTranslate").display().to_string()
+    } else {
+        Path::new(&home)
+            .join("EasyTranslateSync")
+            .display()
+            .to_string()
+    }
+}
+
+#[tauri::command]
+pub async fn sync_pick_dir(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    // 非阻塞选择器：对话框回调在主线程触发，命令线程等待结果，避免主线程死锁
+    // 非阻塞选择器：设置父窗口，避免对话框出现在其他窗口后面
     let (tx, rx) = std::sync::mpsc::channel();
-    app.dialog().file().pick_folder(move |path| {
-        let _ = tx.send(path);
-    });
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
     let picked = tauri::async_runtime::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(300))
             .ok()

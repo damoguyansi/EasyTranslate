@@ -5,11 +5,11 @@ on:
     branches: [main]
     paths:
       - 'EasyTranslate-macOS/**'
-      - '.github/workflows/ci-tauri.yml'
+      - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - 'EasyTranslate-macOS/**'
-      - '.github/workflows/ci-tauri.yml'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -50,6 +50,12 @@ jobs:
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: Cargo deny (advisories / licenses / bans / sources)
+        run: cargo deny check
+
       - name: Frontend build
         run: npm run build:web
 
@@ -58,3 +64,13 @@ jobs:
 
       - name: Build app (arm64)
         run: cargo build --manifest-path src-tauri/Cargo.toml
+
+      - name: DMG size budget
+        run: |
+          ./scripts/check-dmg-size.sh --budget-mb 25 --self-test
+          DMG="$(find src-tauri/target -type f -name '*.dmg' 2>/dev/null | head -1 || true)"
+          if [ -n "$DMG" ]; then
+            ./scripts/check-dmg-size.sh "$DMG" --budget-mb 25
+          else
+            echo "当前 CI 不产出 dmg；体积预算脚本已自检，release-macos.yml 会检查实际产物"
+          fi

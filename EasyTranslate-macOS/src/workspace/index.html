@@ -23,6 +23,7 @@
   <section class="tool on" id="tool-json">
     <div class="toolbar" data-drag-surface>
       <button class="btn primary" id="fmt" title="格式化 ⇧⌘F">格式化</button>
+      <button class="btn" id="smart" title="Smart 紧凑格式：短数组/小对象保持单行">Smart</button>
       <button class="btn" id="min" title="压缩 ⇧⌘M">压缩</button>
       <button class="btn" id="sort" data-icon="sort" title="按键名排序">排序</button>
       <span class="divider"></span>
@@ -70,6 +71,9 @@
           <span class="muted small" id="treeCount"></span>
           <button class="icon-btn sm" id="treePrev" title="上一个">↑</button>
           <button class="icon-btn sm" id="treeNext" title="下一个">↓</button>
+          <span class="divider"></span>
+          <button class="btn sm" id="pathJson" title="复制选中节点的 JSONPath">JSONPath</button>
+          <button class="btn sm" id="pathJq" title="复制选中节点的 jq path">jq</button>
           <span class="divider"></span>
           <div class="seg" id="levelSeg">
             <button data-level="1">1</button><button data-level="2">2</button><button data-level="3">3</button><button data-level="99">全部</button>

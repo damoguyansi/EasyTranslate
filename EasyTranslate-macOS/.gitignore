@@ -4,4 +4,8 @@ src-tauri/target/
 src-tauri/gen/
 .DS_Store
 *.log
-docs/
+# 签名凭据不入库；本地文件保留供签名
+signing/*.p12
+signing/p12-password.txt
+# 仅忽略本地草稿，计划/架构文档需要入库
+docs/**/*.local.md

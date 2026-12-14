@@ -3,17 +3,80 @@
 use crate::error::{CoreError, CoreResult};
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
+    /// 原始行数（筛选前）。
     pub total: usize,
+    /// 筛选后的行数；未筛选时等于 total。
+    pub matched: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TableQuery {
+    pub limit: usize,
+    pub offset: usize,
+    pub sort: Option<(String, bool)>,
+    pub filter: Option<String>,
+}
+
+fn value_rank(value: &Value) -> u8 {
+    match value {
+        Value::Null => 5,
+        Value::Bool(_) => 0,
+        Value::Number(_) => 1,
+        Value::String(_) => 2,
+        Value::Array(_) => 3,
+        Value::Object(_) => 4,
+    }
+}
+
+fn compare_values(left: &Value, right: &Value) -> Ordering {
+    match (left, right) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) => Ordering::Greater,
+        (_, Value::Null) => Ordering::Less,
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (Value::Number(a), Value::Number(b)) => a
+            .as_f64()
+            .partial_cmp(&b.as_f64())
+            .unwrap_or(Ordering::Equal),
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        (Value::Array(a), Value::Array(b)) => a.len().cmp(&b.len()),
+        (a, b) if value_rank(a) != value_rank(b) => value_rank(a).cmp(&value_rank(b)),
+        (a, b) => a.to_string().cmp(&b.to_string()),
+    }
+}
+
+fn matches_filter(row: &[Value], needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    row.iter().any(|cell| match cell {
+        Value::Null => needle == "null",
+        Value::String(text) => text.to_lowercase().contains(needle),
+        other => other.to_string().to_lowercase().contains(needle),
+    })
 }
 
 /// 把数组对象投影为表格；标量数组退化为单列；对象按键值投影为两列。
 pub fn to_table(value: &Value, limit: usize, offset: usize) -> CoreResult<Table> {
+    to_table_query(
+        value,
+        &TableQuery {
+            limit,
+            offset,
+            ..Default::default()
+        },
+    )
+}
+
+/// 带排序/筛选的表格投影。排序在分页前完成，筛选大小写不敏感。
+pub fn to_table_query(value: &Value, query: &TableQuery) -> CoreResult<Table> {
     let (columns, all_rows) = match value {
         Value::Array(items) if items.iter().all(|item| item.is_object()) => {
             let mut columns: Vec<String> = Vec::new();
@@ -54,21 +117,58 @@ pub fn to_table(value: &Value, limit: usize, offset: usize) -> CoreResult<Table>
                 columns: vec!["value".to_string()],
                 rows: vec![vec![other.clone()]],
                 total: 1,
+                matched: 1,
             })
         }
     };
 
     let total = all_rows.len();
-    let start = offset.min(total);
-    let rows = all_rows
+    let needle = query.filter.as_deref().unwrap_or("").trim().to_lowercase();
+    let mut rows = if needle.is_empty() {
+        all_rows
+    } else {
+        all_rows
+            .into_iter()
+            .filter(|row| matches_filter(row, &needle))
+            .collect()
+    };
+    let matched = rows.len();
+
+    if let Some((column, descending)) = &query.sort {
+        if !column.is_empty() {
+            let index = columns
+                .iter()
+                .position(|name| name == column)
+                .ok_or_else(|| CoreError::invalid(format!("表格中没有列：{column}")))?;
+            rows.sort_by(|left, right| {
+                // null 始终排在最后，不受升/降序影响。
+                match (left[index].is_null(), right[index].is_null()) {
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    _ => {
+                        let order = compare_values(&left[index], &right[index]);
+                        if *descending {
+                            order.reverse()
+                        } else {
+                            order
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    let offset = query.offset.min(matched);
+    let rows = rows
         .into_iter()
-        .skip(start)
-        .take(limit.max(1))
+        .skip(offset)
+        .take(query.limit.max(1))
         .collect();
     Ok(Table {
         columns,
         rows,
         total,
+        matched,
     })
 }
 
@@ -219,6 +319,54 @@ mod tests {
         let object = to_table(&json!({ "a": 1 }), 10, 0).unwrap();
         assert_eq!(object.columns, vec!["key", "value"]);
         assert_eq!(object.rows[0][0], json!("a"));
+    }
+
+    #[test]
+    fn table_sort_and_filter_before_paging() {
+        let value = json!([
+            { "id": 3, "name": "carol" },
+            { "id": 1, "name": "alice" },
+            { "id": 2, "name": "bob" },
+            { "id": 4, "name": "alice" }
+        ]);
+        let sorted = to_table_query(
+            &value,
+            &TableQuery {
+                limit: 2,
+                offset: 0,
+                sort: Some(("id".to_string(), true)),
+                filter: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(sorted.total, 4);
+        assert_eq!(sorted.matched, 4);
+        assert_eq!(sorted.rows[0][0], json!(4));
+        assert_eq!(sorted.rows[1][0], json!(3));
+
+        let filtered = to_table_query(
+            &value,
+            &TableQuery {
+                limit: 10,
+                offset: 0,
+                sort: Some(("id".to_string(), false)),
+                filter: Some("ALICE".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.total, 4);
+        assert_eq!(filtered.matched, 2);
+        assert_eq!(filtered.rows[0][0], json!(1));
+        assert_eq!(filtered.rows[1][0], json!(4));
+
+        assert!(to_table_query(
+            &value,
+            &TableQuery {
+                sort: Some(("missing".to_string(), false)),
+                ..Default::default()
+            }
+        )
+        .is_err());
     }
 
     #[test]

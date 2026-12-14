@@ -29,9 +29,14 @@ const stateEl = $('#state');
 const pathEl = $('#path');
 let lastError = null;
 let indent = '2';
+let selectedPath = '$';
+/** 主文档池句柄：10MB 文本只经一次 IPC，后续工具命令只传 docId。 */
+let docState = { id: null, text: null, stats: null };
+const docCaches = { main: { text: null, id: null }, aux: { text: null, id: null } };
 
 const tree = createTree($('#tree'), {
   onSelect(node) {
+    selectedPath = node.path;
     pathEl.textContent = node.path;
   }
 });
@@ -58,19 +63,24 @@ const refresh = debounce(async () => {
   const seq = ++refreshSeq;
   lastError = null;
   if (!text.trim()) {
+    docState = { id: null, text: '', stats: null };
+    docCaches.main = { text: '', id: null };
     $('#stats').textContent = '';
     setState('', '');
     tree.showEmpty();
     return;
   }
   try {
-    const [parsed, stats] = await Promise.all([
-      api.invoke('json:parse', text),
-      api.invoke('json:stats', text)
-    ]);
+    const parsed = await api.invoke('json:parse', text);
     if (seq !== refreshSeq) return;
-    if (stats?.chars) {
-      $('#stats').textContent = `${stats.chars.toLocaleString()} 字符 · ${stats.lines.toLocaleString()} 行 · ${formatBytes(stats.bytes)}`;
+    if (parsed?.stats) {
+      docState = { id: parsed.docId || null, text, stats: parsed.stats };
+      docCaches.main = { text, id: parsed.docId || null };
+    }
+    if (parsed?.textStats) {
+      const stats = parsed.textStats;
+      const nodes = parsed.stats?.nodes ?? 0;
+      $('#stats').textContent = `${stats.chars.toLocaleString()} 字符 · ${stats.lines.toLocaleString()} 行 · ${formatBytes(stats.bytes)} · ${nodes.toLocaleString()} 节点`;
     }
     if (parsed?.ok) {
       setState('ok', MODE_LABEL[parsed.mode] || '有效 JSON');
@@ -94,9 +104,31 @@ const refresh = debounce(async () => {
 
 const saveDraft = debounce(() => api.invoke('draft:set', 'workspace-json', editor.value), 800);
 
+/** 为当前文本拿到 docId；解析失败时回退到 text 兼容入口。 */
+async function docFor(text, key = 'main') {
+  const cache = (docCaches[key] ||= { text: null, id: null });
+  if (cache.text === text && cache.id) return cache.id;
+  if (key === 'main' && docState.text === text && docState.id) return docState.id;
+  const result = await api.invoke('json:doc-put', text);
+  if (result?.ok) {
+    cache.text = text;
+    cache.id = result.docId;
+    if (key === 'main') docState = { id: result.docId, text, stats: result.stats };
+    return result.docId;
+  }
+  cache.text = text;
+  cache.id = null;
+  return null;
+}
+
+async function getDocArg(text = editor.value, key = 'main') {
+  return (await docFor(text, key)) || text;
+}
+
 const jsonTools = createJsonTools({
   getText: () => editor.value,
-  replaceText: (text) => editor.setValue(text)
+  replaceText: (text) => editor.setValue(text),
+  getDocArg
 });
 
 async function applyAsync(transform) {
@@ -127,15 +159,16 @@ async function applyToSelection(transform) {
   }
 }
 
-async function doFormat() {
+async function doFormat(style = 'pretty') {
   const text = editor.value;
   if (!text.trim()) return toast('请先输入内容', 'error');
   try {
-    const result = await api.invoke('json:format', text, indent, false);
+    const result = await api.invoke('json:format', await getDocArg(), indent, false, style);
     if (!result?.text) return toast(result?.error?.message || '格式化失败', 'error');
     editor.setValue(result.text);
     if (result.loose) toast('不是标准 JSON，已按结构排版');
     else if (result.unwrapped) toast(`已自动去除 ${result.unwrapped} 层转义`);
+    else toast(`${style === 'smart' ? 'Smart' : '格式化'}完成 · ${result.stats?.ms ?? 0} ms`);
   } catch (error) {
     toast(error.message || String(error), 'error');
   }
@@ -146,7 +179,7 @@ async function doMinify() {
   const text = editor.value;
   if (!text.trim()) return toast('请先输入内容', 'error');
   try {
-    const result = await api.invoke('json:minify', text);
+    const result = await api.invoke('json:minify', await getDocArg());
     if (result?.ok) editor.setValue(result.text);
     else toast(result?.error?.message || '压缩失败', 'error');
   } catch (error) {
@@ -159,7 +192,7 @@ async function doSort() {
   const text = editor.value;
   if (!text.trim()) return toast('请先输入内容', 'error');
   try {
-    const result = await api.invoke('json:format', text, indent, true);
+    const result = await api.invoke('json:format', await getDocArg(), indent, true, 'pretty');
     if (!result?.text) return toast(result?.error?.message || '排序失败', 'error');
     editor.setValue(result.text);
   } catch (error) {
@@ -168,7 +201,8 @@ async function doSort() {
   return undefined;
 }
 
-$('#fmt').addEventListener('click', doFormat);
+$('#fmt').addEventListener('click', () => doFormat('pretty'));
+$('#smart').addEventListener('click', () => doFormat('smart'));
 $('#min').addEventListener('click', doMinify);
 $('#sort').addEventListener('click', doSort);
 $('#esc').addEventListener('click', () =>
@@ -199,7 +233,7 @@ $('#repair').addEventListener('click', async () => {
   const text = editor.value;
   if (!text.trim()) return toast('请先输入内容', 'error');
   try {
-    const result = await api.invoke('json:repair', text);
+    const result = await api.invoke('json:repair', await getDocArg());
     if (!result?.ok) return toast(result?.error?.message || '修复失败', 'error');
     editor.setValue(result.text);
     toast(result.changed ? '已修复常见语法问题' : '内容本身就是合法 JSON');
@@ -214,7 +248,12 @@ $('#xml').addEventListener('click', async () => {
   if (!text) return toast('请先输入内容', 'error');
   const toJson = text.startsWith('<');
   try {
-    const result = await api.invoke('json:convert', text, toJson ? 'json' : 'xml', toJson ? 'auto' : 'json');
+    const result = await api.invoke(
+      'json:convert',
+      await getDocArg(),
+      toJson ? 'json' : 'xml',
+      toJson ? 'auto' : 'json'
+    );
     if (!result?.ok) return toast(result?.error?.message || '转换失败', 'error');
     editor.setValue(result.text);
     toast(toJson ? '已转换为 JSON' : '已转换为 XML');
@@ -243,6 +282,20 @@ $('#fileInput').addEventListener('change', async (e) => {
 });
 stateEl.addEventListener('click', () => lastError?.line && editor.goto(lastError.line, lastError.column));
 pathEl.addEventListener('click', () => pathEl.textContent && copyText(pathEl.textContent, '路径已复制'));
+
+async function copyNodePath(style) {
+  if (!selectedPath) return toast('请先在右侧树中选择节点', 'error');
+  try {
+    const result = await api.invoke('json:path', selectedPath, style, docState.id || undefined);
+    if (!result?.ok) return toast(result?.error?.message || '路径转换失败', 'error');
+    copyText(result.path, style === 'jq' ? 'jq path 已复制' : 'JSONPath 已复制');
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+  return undefined;
+}
+$('#pathJson').addEventListener('click', () => copyNodePath('jsonpath'));
+$('#pathJq').addEventListener('click', () => copyNodePath('jq'));
 
 function saveFile() {
   const text = editor.value;

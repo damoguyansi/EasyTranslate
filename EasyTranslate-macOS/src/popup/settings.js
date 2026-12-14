@@ -192,26 +192,46 @@ export function initSettings() {
       toast('同步已启用；更换目录请先关闭同步');
       return;
     }
-    const dir = await api.invoke('sync_pick_dir').catch(() => null);
-    if (!dir) return;
+    const suggested = await api.invoke('sync_default_dir').catch(() => '');
     const body = document.createElement('div');
-    body.innerHTML = `<p class="hint" style="word-break:break-all">${dir}</p>
-      <label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
-      <label class="row"><span class="label">在此 Mac 记住<small>把密钥存入钥匙串，打开 Auth 自动恢复</small></span>
+    body.innerHTML = `<label class="row"><span class="label">同步目录</span></label>
+      <input class="field" data-dir value="${suggested}" spellcheck="false" />
+      <div class="row"><span class="hint" style="flex:1">可直接输入或粘贴路径</span><button type="button" class="btn ghost sm" data-browse>浏览…</button></div>
+      <label class="row" style="margin-top:8px"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
+      <label class="row"><span class="label">在此 Mac 记住<small>密钥存入钥匙串，自动恢复</small></span>
         <span class="switch"><input type="checkbox" data-remember checked /><span></span></span></label>
-      <p class="hint">至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
+      <p class="hint">口令至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
+    const dirInput = body.querySelector('[data-dir]');
+    const browse = body.querySelector('[data-browse]');
+    browse.addEventListener('click', async (event) => {
+      event.preventDefault();
+      try {
+        const picked = await Promise.race([
+          api.invoke('sync_pick_dir'),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('系统选择器无响应，请直接输入路径')), 10000))
+        ]);
+        if (picked) dirInput.value = picked;
+      } catch (error) {
+        toast(String(error.message || error), 'error');
+      }
+    });
     openDialog({
       title: '启用 Auth 加密同步',
       body,
       okText: '启用',
       onOk: async () => {
+        const dir = dirInput.value.trim();
         const passphrase = body.querySelector('[data-pass]').value;
+        if (!dir) {
+          toast('请填写或选择同步目录', 'error');
+          return false;
+        }
         if (passphrase.trim().length < 8) {
           toast('同步口令至少 8 位', 'error');
           return false;
         }
+        const remember = !!body.querySelector('[data-remember]')?.checked;
         try {
-          const remember = !!body.querySelector('[data-remember]')?.checked;
           await api.invoke('sync_enable', { dir, passphrase, remember });
           toast('同步已启用');
           await refreshSync();

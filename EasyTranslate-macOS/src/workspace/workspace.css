@@ -152,6 +152,12 @@ textarea.plain.error { color: var(--danger); }
 .panel-table-wrap { overflow: auto; max-height: 100%; border-radius: 6px; box-shadow: inset 0 0 0 0.5px var(--line); }
 .panel-table { border-collapse: collapse; font: 12px var(--mono); min-width: 100%; }
 .panel-table th, .panel-table td { padding: 4px 8px; text-align: left; border-bottom: 0.5px solid var(--line); white-space: nowrap; }
-.panel-table th { position: sticky; top: 0; background: var(--surface-solid); color: var(--text-2); font-weight: 600; }
+.panel-table th { position: sticky; top: 0; background: var(--surface-solid); color: var(--text-2); font-weight: 600; cursor: pointer; user-select: none; }
+.panel-table th:hover { color: var(--text); }
+.panel-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.panel-table td { cursor: copy; }
+.panel-table td:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .panel-table td.null { color: var(--text-3); }
 .panel-meta { color: var(--text-3); font-size: 11.5px; }
+.t-pager { justify-content: center; padding-top: 2px; }
+.t-pager .btn:disabled { opacity: 0.4; pointer-events: none; }

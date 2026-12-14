@@ -1,6 +1,6 @@
 //! 窗口管理：菜单栏弹窗（预热常驻）、工作台（按需显示）、主题与失焦隐藏。
 
-use crate::drag::clamp_to_work_area;
+use crate::drag::{clamp_to_work_area, restore as restore_popup_position};
 use crate::state::AppState;
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -91,16 +91,6 @@ fn work_area_at(app: &AppHandle, x: f64, y: f64) -> Option<(i32, i32, u32, u32)>
     ))
 }
 
-fn saved_popup_position(app: &AppHandle) -> Option<(i32, i32)> {
-    let state = app.state::<AppState>();
-    let settings = state.settings();
-    let pos = settings.get("popupPosition")?;
-    Some((
-        pos.get("x")?.as_i64()? as i32,
-        pos.get("y")?.as_i64()? as i32,
-    ))
-}
-
 fn position_popup(app: &AppHandle, anchor: &str) -> Result<(), String> {
     let window = popup_window(app)?;
     let size = window.outer_size().map_err(|e| e.to_string())?;
@@ -113,7 +103,7 @@ fn position_popup(app: &AppHandle, anchor: &str) -> Result<(), String> {
             (cursor_x.round() as i32 - width as i32 / 2).max(area.0 + 8),
             (cursor_y.round() as i32 + 24).max(area.1 + 4),
         )
-    } else if let Some(pos) = saved_popup_position(app) {
+    } else if let Some(pos) = restore_popup_position(app, width, height) {
         pos
     } else if let Some((ax, ay, aw, ah)) = work_area_at(app, cursor_x, cursor_y) {
         (
@@ -124,7 +114,7 @@ fn position_popup(app: &AppHandle, anchor: &str) -> Result<(), String> {
         (400, 200)
     };
 
-    let (cx, cy) = clamp_to_work_area(app, x, y, width, height);
+    let (cx, cy) = clamp_to_work_area(app, x, y, width, height, None);
     window
         .set_position(PhysicalPosition::new(cx, cy))
         .map_err(|e| e.to_string())?;
@@ -271,8 +261,8 @@ pub fn attach_popup_behaviour(app: &AppHandle) {
         return;
     };
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Focused(false) = event {
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::Focused(false) => {
             if let Some(state) = handle.try_state::<AppState>() {
                 if state
                     .popup_pinned
@@ -302,5 +292,29 @@ pub fn attach_popup_behaviour(app: &AppHandle) {
                 }
             });
         }
+        // 分辨率 / 缩放变化：延迟到拖动结束后再按 screenId + 归一化坐标回正。
+        tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(160));
+                let Some(state) = handle.try_state::<AppState>() else {
+                    return;
+                };
+                if state
+                    .drag
+                    .lock()
+                    .map(|drag| drag.is_some())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                if let Some(window) = handle.get_webview_window("popup") {
+                    if window.is_visible().unwrap_or(false) {
+                        let _ = position_popup(&handle, "restore");
+                    }
+                }
+            });
+        }
+        _ => {}
     });
 }

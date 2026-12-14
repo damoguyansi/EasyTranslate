@@ -3,6 +3,7 @@
 use crate::auth::Vault;
 use crate::capture::CaptureManager;
 use crate::drag::DragSession;
+use crate::json_docs::{JsonDocs, JsonRuns};
 use crate::store::Store;
 use crate::sync::SyncState;
 use et_core::dictionary::DictionaryCache;
@@ -18,6 +19,10 @@ pub struct AppState {
     pub popup_pinned: AtomicBool,
     pub suppress_blur_until: AtomicI64,
     pub drag: Mutex<Option<DragSession>>,
+    /// JSON 大文档池：文本 + 已解析 Value，前端只传 docId。
+    pub json_docs: Mutex<JsonDocs>,
+    /// JSON 命令通道的 generation，新请求覆盖旧结果。
+    pub json_runs: Mutex<JsonRuns>,
     /// 已注册的快捷键：Shortcut → action 名
     pub shortcut_actions: Mutex<HashMap<tauri_plugin_global_shortcut::Shortcut, String>>,
     pub translate_cache: TranslationCache,
@@ -40,6 +45,8 @@ impl AppState {
             popup_pinned: AtomicBool::new(false),
             suppress_blur_until: AtomicI64::new(0),
             drag: Mutex::new(None),
+            json_docs: Mutex::new(JsonDocs::default()),
+            json_runs: Mutex::new(JsonRuns::default()),
             shortcut_actions: Mutex::new(HashMap::new()),
             translate_cache: TranslationCache::default(),
             dict_cache: DictionaryCache::default(),

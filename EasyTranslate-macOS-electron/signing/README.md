@@ -15,7 +15,7 @@ EasyTranslate 每个版本都用这张固定的自签名证书签名。macOS 的
 
 ## GitHub Actions
 
-`.github/workflows/release-macos.yml` 从仓库密钥 `MACOS_CERT_P12`（`.p12` 的 Base64）和 `MACOS_CERT_PASSWORD` 读取证书，并校验上面的指纹。更换证书时需要同时更新这两个密钥和工作流里的 `EXPECTED_SHA1`。
+`.github/workflows/release-macos-electron.yml` 从仓库密钥 `MACOS_CERT_P12`（`.p12` 的 Base64）和 `MACOS_CERT_PASSWORD` 读取证书，并校验上面的指纹。更换证书时需要同时更新这两个密钥和工作流里的 `EXPECTED_SHA1`。
 
 ## 在本机 Mac 上用同一证书打包
 

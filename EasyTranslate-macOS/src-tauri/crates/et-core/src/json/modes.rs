@@ -14,6 +14,15 @@ pub enum JsonMode {
 }
 
 impl JsonMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Jsonc => "jsonc",
+            Self::Json5 => "json5",
+            Self::Jsonl => "jsonl",
+        }
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "" | "auto" => None,

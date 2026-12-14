@@ -177,8 +177,12 @@ pub fn popup_drag_move(
 }
 
 #[tauri::command]
-pub fn popup_drag_end(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Value> {
-    drag::end(&app, &state)
+pub fn popup_drag_end(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    reason: Option<String>,
+) -> CmdResult<Value> {
+    drag::end(&app, &state, reason)
 }
 
 #[tauri::command]

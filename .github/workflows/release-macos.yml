@@ -86,6 +86,9 @@ jobs:
       - name: Verify release artifact
         run: ./scripts/verify-release.sh
 
+      - name: Check dmg size budget
+        run: ./scripts/check-dmg-size.sh --budget-mb 25
+
       - name: Rename artifact
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}

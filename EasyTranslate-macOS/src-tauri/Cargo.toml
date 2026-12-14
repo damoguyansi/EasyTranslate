@@ -42,6 +42,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
