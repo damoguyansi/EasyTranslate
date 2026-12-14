@@ -197,23 +197,64 @@ export function initSettings() {
     body.innerHTML = `<label class="row"><span class="label">同步目录</span></label>
       <input class="field" data-dir value="${suggested}" spellcheck="false" />
       <div class="row"><span class="hint" style="flex:1">可直接输入或粘贴路径</span><button type="button" class="btn ghost sm" data-browse>浏览…</button></div>
+      <div class="dir-browser" data-browser hidden>
+        <div class="dir-browser-head">
+          <button type="button" class="btn ghost sm" data-up>上级</button>
+          <span class="dir-browser-path" data-browser-path></span>
+        </div>
+        <div class="dir-browser-list" data-browser-list></div>
+        <div class="row"><span class="grow"></span><button type="button" class="btn sm" data-use-dir>使用此目录</button></div>
+      </div>
       <label class="row" style="margin-top:8px"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
       <label class="row"><span class="label">在此 Mac 记住<small>密钥存入钥匙串，自动恢复</small></span>
         <span class="switch"><input type="checkbox" data-remember checked /><span></span></span></label>
       <p class="hint">口令至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
     const dirInput = body.querySelector('[data-dir]');
     const browse = body.querySelector('[data-browse]');
-    browse.addEventListener('click', async (event) => {
-      event.preventDefault();
+    const browser = body.querySelector('[data-browser]');
+    const browserPath = body.querySelector('[data-browser-path]');
+    const browserList = body.querySelector('[data-browser-list]');
+    const upButton = body.querySelector('[data-up]');
+    let currentDir = dirInput.value || '';
+    let parentDir = '';
+
+    async function loadDir(path) {
       try {
-        const picked = await Promise.race([
-          api.invoke('sync_pick_dir'),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('系统选择器无响应，请直接输入路径')), 10000))
-        ]);
-        if (picked) dirInput.value = picked;
+        const res = await api.invoke('sync_browse', { path: path || currentDir || null });
+        currentDir = res.path;
+        parentDir = res.parent || '';
+        browserPath.textContent = res.path;
+        upButton.hidden = !parentDir;
+        browserList.innerHTML = '';
+        for (const item of res.dirs || []) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'dir-row';
+          row.textContent = item.name;
+          row.addEventListener('click', () => loadDir(item.path));
+          browserList.append(row);
+        }
+        if (!(res.dirs || []).length) {
+          const empty = document.createElement('p');
+          empty.className = 'hint';
+          empty.textContent = '这里没有子目录';
+          browserList.append(empty);
+        }
       } catch (error) {
         toast(String(error.message || error), 'error');
       }
+    }
+
+    browse.addEventListener('click', (event) => {
+      event.preventDefault();
+      browser.hidden = !browser.hidden;
+      if (!browser.hidden) loadDir(dirInput.value);
+    });
+    upButton.addEventListener('click', () => parentDir && loadDir(parentDir));
+    body.querySelector('[data-use-dir]').addEventListener('click', (event) => {
+      event.preventDefault();
+      dirInput.value = currentDir;
+      browser.hidden = true;
     });
     openDialog({
       title: '启用 Auth 加密同步',

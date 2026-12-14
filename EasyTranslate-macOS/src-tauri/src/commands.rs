@@ -310,6 +310,21 @@ fn open_url(url: &str) -> CmdResult<()> {
         .map_err(err)
 }
 
+/// 开发自检开关：返回已启用的 ET_* 测试标记（仅 dev 使用）。
+#[tauri::command]
+pub fn dev_flags() -> Vec<String> {
+    let mut flags = Vec::new();
+    for (env, name) in [
+        ("ET_SYNC_BROWSE_TEST", "browse"),
+        ("ET_HOME_AUTOTEST", "home"),
+    ] {
+        if std::env::var_os(env).is_some() {
+            flags.push(name.to_string());
+        }
+    }
+    flags
+}
+
 /// 前端诊断日志（调试用，不影响功能）。
 #[tauri::command]
 pub fn app_log(message: String) {

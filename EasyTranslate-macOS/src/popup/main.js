@@ -140,6 +140,31 @@ async function boot() {
     api.invoke('capture:start', { mode: 'annotate' }).catch(() => toast('截图将在 Phase 3 接入'));
   });
 
+  // 开发自检：真实页面内执行 UI 操作（仅 Vite dev 下生效）
+  if (import.meta.env.DEV) {
+    const flags = await api.invoke('dev_flags').catch(() => []);
+    if (flags.includes('browse')) {
+      const log = (payload) =>
+        api.invoke('app:log', `BROWSE_TEST ${JSON.stringify(payload)}`).catch(() => {});
+      try {
+        switchTab('settings', { focus: false });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        $('#syncPick')?.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        document.querySelector('[data-browse]')?.click();
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const browser = document.querySelector('[data-browser]');
+        await log({
+          ok: !!browser && !browser.hidden,
+          rows: document.querySelectorAll('.dir-row').length,
+          path: document.querySelector('[data-browser-path]')?.textContent || ''
+        });
+      } catch (error) {
+        await log({ error: String(error) });
+      }
+    }
+  }
+
   const pinBtn = $('#pinBtn');
   pinBtn.addEventListener('click', async () => {
     const on = await api.invoke('popup:set-pinned', !pinBtn.classList.contains('on'));

@@ -127,6 +127,8 @@ test('Auth 加密同步后端与设置入口', () => {
   assert.ok(read('src/popup/settings.js').includes('sync_resolve'), '设置页缺少冲突处理');
   assert.ok(read('src/popup/settings.js').includes('sync_default_dir'), '缺少默认同步目录');
   assert.ok(read('src/popup/settings.js').includes('data-dir'), '缺少手动路径输入');
+  assert.ok(read('src/popup/settings.js').includes('sync_browse'), '缺少内置目录浏览');
+  assert.ok(read('src-tauri/src/sync.rs').includes('sync_browse'), '缺少目录浏览命令');
 });
 
 test('首页可编辑与窗口圆角', () => {

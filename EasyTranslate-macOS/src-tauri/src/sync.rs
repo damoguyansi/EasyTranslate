@@ -666,6 +666,59 @@ pub fn sync_default_dir() -> String {
     }
 }
 
+/// 应用内目录浏览：列出一级子目录，供设置页选择同步目录。
+#[tauri::command]
+pub fn sync_browse(path: Option<String>) -> CmdResult<Value> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut dir = PathBuf::from(path.unwrap_or_else(|| home.clone()));
+    while !dir.is_dir() {
+        match dir.parent().map(PathBuf::from) {
+            Some(parent) => dir = parent,
+            None => {
+                dir = PathBuf::from(&home);
+                break;
+            }
+        }
+    }
+    let mut dirs = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            dirs.push(json!({
+                "name": name,
+                "path": entry.path().display().to_string(),
+            }));
+        }
+    }
+    dirs.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase()
+            .cmp(
+                &b.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase(),
+            )
+    });
+    dirs.truncate(300);
+    Ok(json!({
+        "path": dir.display().to_string(),
+        "parent": dir.parent().map(|parent| parent.display().to_string()),
+        "dirs": dirs,
+    }))
+}
+
 #[tauri::command]
 pub async fn sync_pick_dir(
     app: tauri::AppHandle,
@@ -948,6 +1001,31 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap_or("")
             .is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn browse_lists_only_visible_directories() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-browse-{stamp}"));
+        std::fs::create_dir_all(root.join("zeta")).unwrap();
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::write(root.join("file.txt"), b"x").unwrap();
+        let result = sync_browse(Some(root.display().to_string())).unwrap();
+        let names: Vec<&str> = result["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["alpha", "zeta"]);
+        assert_eq!(result["path"], root.display().to_string());
+        let fallback = sync_browse(Some(root.join("nope/child").display().to_string())).unwrap();
+        assert_eq!(fallback["path"], root.display().to_string());
         let _ = std::fs::remove_dir_all(&root);
     }
 

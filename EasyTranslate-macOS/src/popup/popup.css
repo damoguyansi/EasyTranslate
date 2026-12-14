@@ -339,3 +339,12 @@ button.phon:hover { background: var(--accent-soft); color: var(--accent); }
 }
 .sync-banner[hidden] { display: none; }
 .sync-banner span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 同步目录内置浏览器 */
+.dir-browser { margin-top: 6px; border-radius: 9px; background: color-mix(in srgb, var(--text) 5%, transparent); padding: 6px; }
+.dir-browser[hidden] { display: none; }
+.dir-browser-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.dir-browser-path { flex: 1; font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-browser-list { max-height: 150px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.dir-row { text-align: left; border: none; background: transparent; color: var(--text); font-size: 12px; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.dir-row:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }

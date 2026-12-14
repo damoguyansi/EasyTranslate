@@ -227,15 +227,29 @@ pub fn run() {
                 });
             }
 
-            // 开发自检：ET_SYNC_PICK_TEST=1 直接调用系统目录选择器，验证是否弹出
-            if std::env::var_os("ET_SYNC_PICK_TEST").is_some() {
+            // 开发自检：ET_SYNC_BROWSE_TEST=1 在真实 WebView 中打开设置→选择→内置目录浏览
+            if std::env::var_os("ET_SYNC_BROWSE_TEST").is_some() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(2600));
                     if let Some(window) = handle.get_webview_window("popup") {
-                        let _ = window.eval(
-                            "window.__TAURI_INTERNALS__.invoke('sync_pick_dir').then((r)=>window.__TAURI_INTERNALS__.invoke('app_log',{message:'SYNC_PICK '+JSON.stringify(r)})).catch((e)=>window.__TAURI_INTERNALS__.invoke('app_log',{message:'SYNC_PICK_ERR '+e}))",
-                        );
+                        let script = r#"(async()=>{
+  const inv = window.__TAURI_INTERNALS__.invoke;
+  const log = (m) => inv('app_log', { message: 'BROWSE_TEST ' + JSON.stringify(m) });
+  try {
+    document.querySelector('#settingsBtn')?.click();
+    await new Promise((r) => setTimeout(r, 250));
+    document.querySelector('#syncPick')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    document.querySelector('[data-browse]')?.click();
+    await new Promise((r) => setTimeout(r, 900));
+    const browser = document.querySelector('[data-browser]');
+    const rows = document.querySelectorAll('.dir-row').length;
+    const path = document.querySelector('[data-browser-path]')?.textContent || '';
+    await log({ ok: !!browser && !browser.hidden, rows, path });
+  } catch (error) { await log({ error: String(error) }); }
+})()"#;
+                        let _ = window.eval(script);
                     }
                 });
             }
@@ -305,6 +319,7 @@ pub fn run() {
             commands::app_open_url,
             commands::app_quit,
             commands::app_log,
+            commands::dev_flags,
             commands::app_uptime_ms,
             translate::translate_run,
             translate::dict_lookup,
@@ -343,6 +358,7 @@ pub fn run() {
             sync::sync_status,
             sync::sync_pick_dir,
             sync::sync_default_dir,
+            sync::sync_browse,
             sync::sync_enable,
             sync::sync_disable,
             sync::sync_unlock,
