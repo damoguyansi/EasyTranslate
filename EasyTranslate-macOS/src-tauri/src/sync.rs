@@ -233,6 +233,22 @@ fn config_of(state: &AppState) -> Result<Value, String> {
     Ok(sync_config(&store))
 }
 
+/// 旧版本账号可能没有 _ts：用 created_at 作为初始时间，避免合并时被当成 0 覆盖。
+fn normalize_local_timestamps(state: &AppState) -> Result<(), String> {
+    let (mut accounts, tombstones) = load_local(state)?;
+    let mut changed = false;
+    for account in &mut accounts {
+        if account.updated_at.is_none() {
+            account.updated_at = Some(account.created_at.max(0));
+            changed = true;
+        }
+    }
+    if changed {
+        save_local(state, &accounts, &tombstones)?;
+    }
+    Ok(())
+}
+
 fn load_local(state: &AppState) -> Result<(Vec<TotpAccount>, BTreeMap<String, i64>), String> {
     let raw = state
         .store
@@ -744,9 +760,18 @@ pub async fn sync_enable(
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|_| "无法生成随机盐".to_string())?;
     let key = derive_kek(&passphrase, &salt, DEFAULT_M, DEFAULT_T, DEFAULT_P)?;
-    let (local, tombstones) = load_local(&state)?;
-    let payload = current_payload(&state, &local, &tombstones);
-    remote_write_payload(&remote, &key, &payload, None)?;
+
+    // 先确认远端是否已有数据、口令是否匹配；绝不盲目覆盖
+    if let Err(error) = remote_read_payload(&remote, &key) {
+        if error.contains("口令不正确") || error.contains("文件已损坏") {
+            return Err(
+                "云端已有同步数据，但同步口令不一致。请输入该云端原来的口令；如已无法找回，请先备份后清空云端 auth.sync 再启用"
+                    .to_string(),
+            );
+        }
+        return Err(error);
+    }
+    normalize_local_timestamps(&state)?;
 
     {
         let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
@@ -787,7 +812,30 @@ pub async fn sync_enable(
         .kek
         .lock()
         .map_err(|_| "同步状态不可用".to_string())? = Some(key);
-    Ok(json!({ "enabled": true, "label": label, "accounts": local.len() }))
+
+    match sync_now(&state) {
+        Ok(result) => Ok(json!({
+            "enabled": true,
+            "label": label,
+            "accounts": result.get("accounts").and_then(Value::as_u64).unwrap_or(0),
+            "conflicts": result.get("conflicts").and_then(Value::as_u64).unwrap_or(0),
+        })),
+        Err(error) => {
+            // 首次同步失败：回滚到未启用，避免留下半配置状态
+            if let Ok(mut store) = state.store.lock() {
+                store.update_settings(&json!({
+                    "sync": { "enabled": false, "lastError": error.clone() }
+                }));
+                store.flush();
+            }
+            if let Ok(mut kek) = state.sync.kek.lock() {
+                *kek = None;
+            }
+            forget_key();
+            forget_webdav_password();
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1017,6 +1065,48 @@ mod tests {
             .unwrap_or("")
             .is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn normalizes_missing_timestamps_to_created_at() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-ts-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = AppState::new(root.join("store"));
+        state.vault = crate::auth::Vault::with_test_key(vec![6u8; 32]);
+        let mut legacy = account("legacy", 0, "OLD");
+        legacy.updated_at = None;
+        legacy.created_at = 12345;
+        save_local(&state, &[legacy], &BTreeMap::new()).unwrap();
+        normalize_local_timestamps(&state).unwrap();
+        let (accounts, _) = load_local(&state).unwrap();
+        assert_eq!(accounts[0].updated_at, Some(12345));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wrong_passphrase_never_overwrites_remote() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("et-sync-wrong-key-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_a = derive_kek("passphrase-a", b"0123456789abcdef", 4096, 1, 1).unwrap();
+        let key_b = derive_kek("passphrase-b", b"0123456789abcdef", 4096, 1, 1).unwrap();
+        let payload = SyncPayload {
+            v: 1,
+            updated_at: 1,
+            accounts: vec![account("a", 1, "AAA")],
+            tombstones: BTreeMap::new(),
+        };
+        remote_write_payload(&folder(&dir), &key_a, &payload, None).unwrap();
+        let error = remote_read_payload(&folder(&dir), &key_b).unwrap_err();
+        assert!(error.contains("口令不正确") || error.contains("文件已损坏"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
