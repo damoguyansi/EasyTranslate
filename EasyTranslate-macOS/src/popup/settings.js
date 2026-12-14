@@ -125,8 +125,20 @@ export function initSettings() {
   }
 
 
-  /* Auth 加密同步 */
+  /* Auth 加密同步：iCloud Drive / WebDAV */
   let syncInfo = null;
+
+  const providerOf = (body) => {
+    const kind = body.querySelector('[data-kind].on')?.dataset.kind || 'icloud';
+    if (kind === 'icloud') return { kind: 'icloud' };
+    return {
+      kind: 'webdav',
+      url: body.querySelector('[data-url]').value.trim(),
+      username: body.querySelector('[data-user]').value.trim(),
+      password: body.querySelector('[data-passwd]').value
+    };
+  };
+
   const syncPassphrase = (title, okText, action) => {
     const body = document.createElement('div');
     body.innerHTML = `<label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
@@ -166,7 +178,7 @@ export function initSettings() {
         ? '已启用 · 已解锁'
         : '已启用 · 已锁定';
     $('#syncBadge').textContent = syncInfo.enabled ? (syncInfo.unlocked ? '●' : '🔒') : '';
-    $('#syncDir').textContent = syncInfo.dir || '—';
+    $('#syncService').textContent = syncInfo.enabled ? syncInfo.label || '已配置' : '未配置';
     $('#syncLast').textContent = syncInfo.lastSync
       ? new Date(syncInfo.lastSync).toLocaleString()
       : '—';
@@ -187,94 +199,68 @@ export function initSettings() {
     }
   }
 
-  $('#syncPick').addEventListener('click', async () => {
+  $('#syncConfig').addEventListener('click', () => {
     if (syncInfo?.enabled) {
-      toast('同步已启用；更换目录请先关闭同步');
+      toast('同步已启用；更换服务请先关闭同步');
       return;
     }
-    const suggested = await api.invoke('sync_default_dir').catch(() => '');
     const body = document.createElement('div');
-    body.innerHTML = `<label class="row"><span class="label">同步目录</span></label>
-      <input class="field" data-dir value="${suggested}" spellcheck="false" />
-      <div class="row"><span class="hint" style="flex:1">可直接输入或粘贴路径</span><button type="button" class="btn ghost sm" data-browse>浏览…</button></div>
-      <div class="dir-browser" data-browser hidden>
-        <div class="dir-browser-head">
-          <button type="button" class="btn ghost sm" data-up>上级</button>
-          <span class="dir-browser-path" data-browser-path></span>
-        </div>
-        <div class="dir-browser-list" data-browser-list></div>
-        <div class="row"><span class="grow"></span><button type="button" class="btn sm" data-use-dir>使用此目录</button></div>
+    body.innerHTML = `<div class="seg" data-provider>
+        <button type="button" data-kind="icloud" class="on">iCloud Drive</button>
+        <button type="button" data-kind="webdav">WebDAV</button>
+      </div>
+      <div data-pane="icloud">
+        <p class="hint">将保存在 iCloud Drive/EasyTranslate/auth.sync，由系统自动同步；无需填写账号。</p>
+      </div>
+      <div data-pane="webdav" hidden>
+        <label class="row"><span class="label">服务器</span><input class="field" data-url placeholder="https://dav.jianguoyun.com/dav/" spellcheck="false" /></label>
+        <label class="row"><span class="label">账号</span><input class="field" data-user autocomplete="username" spellcheck="false" /></label>
+        <label class="row"><span class="label">应用密码</span><input type="password" class="field" data-passwd autocomplete="current-password" /></label>
+        <div class="row"><span class="hint" style="flex:1">坚果云需使用「应用密码」</span><button type="button" class="btn ghost sm" data-test>测试连接</button></div>
       </div>
       <label class="row" style="margin-top:8px"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
       <label class="row"><span class="label">在此 Mac 记住<small>密钥存入钥匙串，自动恢复</small></span>
         <span class="switch"><input type="checkbox" data-remember checked /><span></span></span></label>
       <p class="hint">口令至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
-    const dirInput = body.querySelector('[data-dir]');
-    const browse = body.querySelector('[data-browse]');
-    const browser = body.querySelector('[data-browser]');
-    const browserPath = body.querySelector('[data-browser-path]');
-    const browserList = body.querySelector('[data-browser-list]');
-    const upButton = body.querySelector('[data-up]');
-    let currentDir = dirInput.value || '';
-    let parentDir = '';
 
-    async function loadDir(path) {
+    const setKind = (kind) => {
+      body.querySelectorAll('[data-kind]').forEach((button) => button.classList.toggle('on', button.dataset.kind === kind));
+      body.querySelector('[data-pane="icloud"]').hidden = kind !== 'icloud';
+      body.querySelector('[data-pane="webdav"]').hidden = kind !== 'webdav';
+    };
+    body.querySelector('[data-provider]').addEventListener('click', (event) => {
+      const kind = event.target.closest('[data-kind]')?.dataset.kind;
+      if (kind) setKind(kind);
+    });
+    body.querySelector('[data-test]').addEventListener('click', async (event) => {
+      event.preventDefault();
       try {
-        const res = await api.invoke('sync_browse', { path: path || currentDir || null });
-        currentDir = res.path;
-        parentDir = res.parent || '';
-        browserPath.textContent = res.path;
-        upButton.hidden = !parentDir;
-        browserList.innerHTML = '';
-        for (const item of res.dirs || []) {
-          const row = document.createElement('button');
-          row.type = 'button';
-          row.className = 'dir-row';
-          row.textContent = item.name;
-          row.addEventListener('click', () => loadDir(item.path));
-          browserList.append(row);
-        }
-        if (!(res.dirs || []).length) {
-          const empty = document.createElement('p');
-          empty.className = 'hint';
-          empty.textContent = '这里没有子目录';
-          browserList.append(empty);
-        }
+        const result = await api.invoke('sync_test', { provider: providerOf(body) });
+        toast(result.message || '连接成功');
       } catch (error) {
         toast(String(error.message || error), 'error');
       }
-    }
+    });
 
-    browse.addEventListener('click', (event) => {
-      event.preventDefault();
-      browser.hidden = !browser.hidden;
-      if (!browser.hidden) loadDir(dirInput.value);
-    });
-    upButton.addEventListener('click', () => parentDir && loadDir(parentDir));
-    body.querySelector('[data-use-dir]').addEventListener('click', (event) => {
-      event.preventDefault();
-      dirInput.value = currentDir;
-      browser.hidden = true;
-    });
     openDialog({
-      title: '启用 Auth 加密同步',
+      title: '配置 Auth 加密同步',
       body,
       okText: '启用',
       onOk: async () => {
-        const dir = dirInput.value.trim();
-        const passphrase = body.querySelector('[data-pass]').value;
-        if (!dir) {
-          toast('请填写或选择同步目录', 'error');
+        const provider = providerOf(body);
+        if (provider.kind === 'webdav' && (!provider.url || !provider.username)) {
+          toast('请填写 WebDAV 地址与账号', 'error');
           return false;
         }
+        const passphrase = body.querySelector('[data-pass]').value;
         if (passphrase.trim().length < 8) {
           toast('同步口令至少 8 位', 'error');
           return false;
         }
         const remember = !!body.querySelector('[data-remember]')?.checked;
         try {
-          await api.invoke('sync_enable', { dir, passphrase, remember });
-          toast('同步已启用');
+          const result = await api.invoke('sync_enable', { provider, passphrase, remember });
+          toast(`同步已启用：${result.label}`);
           await refreshSync();
         } catch (error) {
           toast(String(error.message || error), 'error');
@@ -286,12 +272,12 @@ export function initSettings() {
   });
 
   $('#syncUnlock').addEventListener('click', () => {
-    if (!syncInfo?.enabled) return toast('请先启用同步');
+    if (!syncInfo?.enabled) return toast('请先配置同步服务');
     syncPassphrase('解锁同步', '解锁', (passphrase) => api.invoke('sync_unlock', { passphrase }));
   });
 
   $('#syncRun').addEventListener('click', async () => {
-    if (!syncInfo?.enabled) return toast('请先启用同步');
+    if (!syncInfo?.enabled) return toast('请先配置同步服务');
     try {
       const result = await api.invoke('sync_run');
       toast(`已同步 ${result.accounts} 个账号${result.conflicts ? `，合并 ${result.conflicts} 个冲突` : ''}`);
@@ -314,7 +300,6 @@ export function initSettings() {
       toast(String(error.message || error), 'error');
     }
   });
-
 
   $('#syncResolve').addEventListener('click', async () => {
     try {

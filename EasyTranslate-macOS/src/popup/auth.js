@@ -294,7 +294,7 @@ export function initAuth() {
           : `Auth 同步已解锁${suffix}`;
         syncAction.textContent = '立即同步';
       } else {
-        syncText.textContent = 'Auth 同步已启用，输入同步口令后拉取/推送';
+        syncText.textContent = `Auth 同步（${info.label || '已配置'}）已锁定，输入口令后拉取/推送`;
         syncAction.textContent = '解锁';
       }
     } catch {

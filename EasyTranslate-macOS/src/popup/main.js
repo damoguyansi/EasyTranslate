@@ -143,21 +143,32 @@ async function boot() {
   // 开发自检：真实页面内执行 UI 操作（仅 Vite dev 下生效）
   if (import.meta.env.DEV) {
     const flags = await api.invoke('dev_flags').catch(() => []);
-    if (flags.includes('browse')) {
+    if (flags.includes('syncui')) {
       const log = (payload) =>
-        api.invoke('app:log', `BROWSE_TEST ${JSON.stringify(payload)}`).catch(() => {});
+        api.invoke('app:log', `SYNC_UI_TEST ${JSON.stringify(payload)}`).catch(() => {});
       try {
         switchTab('settings', { focus: false });
         await new Promise((resolve) => setTimeout(resolve, 250));
-        $('#syncPick')?.click();
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        document.querySelector('[data-browse]')?.click();
-        await new Promise((resolve) => setTimeout(resolve, 900));
-        const browser = document.querySelector('[data-browser]');
+        $('#syncConfig')?.click();
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        const icloudPane = document.querySelector('[data-pane="icloud"]');
+        const webdavPane = document.querySelector('[data-pane="webdav"]');
+        const initial = {
+          dialog: !!document.querySelector('.dialog'),
+          icloud: !!icloudPane && !icloudPane.hidden,
+          webdav: !!webdavPane && !webdavPane.hidden
+        };
+        document.querySelector('[data-kind="webdav"]')?.click();
+        await new Promise((resolve) => setTimeout(resolve, 200));
         await log({
-          ok: !!browser && !browser.hidden,
-          rows: document.querySelectorAll('.dir-row').length,
-          path: document.querySelector('[data-browser-path]')?.textContent || ''
+          initial,
+          switched: !!webdavPane && !webdavPane.hidden,
+          fields: {
+            url: !!document.querySelector('[data-url]'),
+            username: !!document.querySelector('[data-user]'),
+            password: !!document.querySelector('[data-passwd]'),
+            test: !!document.querySelector('[data-test]')
+          }
         });
       } catch (error) {
         await log({ error: String(error) });

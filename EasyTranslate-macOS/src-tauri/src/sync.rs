@@ -11,15 +11,14 @@ use et_core::totp::TotpAccount;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 use crate::auth::KEYRING_SERVICE;
 use crate::state::AppState;
+use crate::sync_remote::{is_conflict, RemoteKind, WEBDAV_PASSWORD_ACCOUNT};
 use tauri::{Emitter, Manager};
 
-pub const SYNC_FILE: &str = "easytranslate-auth.sync";
 const KEYCHAIN_ACCOUNT: &str = "sync-kek";
 const DEFAULT_M: u32 = 65536;
 const DEFAULT_T: u32 = 3;
@@ -173,6 +172,58 @@ pub fn detect_conflicts(
     conflicts
 }
 
+fn webdav_password() -> Option<String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, WEBDAV_PASSWORD_ACCOUNT).ok()?;
+    entry.get_password().ok()
+}
+
+fn remember_webdav_password(password: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, WEBDAV_PASSWORD_ACCOUNT)
+        .map_err(|e| format!("无法访问钥匙串：{e}"))?;
+    entry
+        .set_password(password)
+        .map_err(|e| format!("写入钥匙串失败：{e}"))
+}
+
+fn forget_webdav_password() {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, WEBDAV_PASSWORD_ACCOUNT) {
+        let _ = entry.delete_credential();
+    }
+}
+
+fn remote_for(state: &AppState) -> Result<(RemoteKind, Value), String> {
+    let config = config_of(state)?;
+    if config.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return Err("同步未启用".to_string());
+    }
+    let password = webdav_password();
+    let remote = RemoteKind::from_config(&config, password)?;
+    Ok((remote, config))
+}
+
+fn remote_read_payload(
+    remote: &RemoteKind,
+    key: &[u8],
+) -> Result<Option<(SyncPayload, Option<String>)>, String> {
+    let Some((bytes, etag)) = remote.read()? else {
+        return Ok(None);
+    };
+    let raw: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("同步文件格式无效：{e}"))?;
+    Ok(Some((decrypt_payload(key, &raw)?, etag)))
+}
+
+fn remote_write_payload(
+    remote: &RemoteKind,
+    key: &[u8],
+    payload: &SyncPayload,
+    if_match: Option<&str>,
+) -> Result<Option<String>, String> {
+    let encrypted = encrypt_payload(key, payload)?;
+    let bytes = serde_json::to_vec_pretty(&encrypted).map_err(|e| e.to_string())?;
+    remote.write(&bytes, if_match)
+}
+
 fn sync_config(store: &crate::store::Store) -> Value {
     store.setting("sync")
 }
@@ -180,14 +231,6 @@ fn sync_config(store: &crate::store::Store) -> Value {
 fn config_of(state: &AppState) -> Result<Value, String> {
     let store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
     Ok(sync_config(&store))
-}
-
-pub fn enabled_and_dir(config: &Value) -> Option<PathBuf> {
-    if config.get("enabled").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let dir = config.get("dir").and_then(Value::as_str)?;
-    Some(PathBuf::from(dir))
 }
 
 fn load_local(state: &AppState) -> Result<(Vec<TotpAccount>, BTreeMap<String, i64>), String> {
@@ -344,32 +387,6 @@ pub fn sync_restore(state: tauri::State<'_, AppState>) -> CmdResult<bool> {
     Ok(true)
 }
 
-fn write_remote(dir: &Path, key: &[u8], payload: &SyncPayload) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建同步目录：{e}"))?;
-    let encrypted = encrypt_payload(key, payload)?;
-    let target = dir.join(SYNC_FILE);
-    let temp = dir.join(format!("{SYNC_FILE}.tmp"));
-    std::fs::write(
-        &temp,
-        serde_json::to_vec_pretty(&encrypted).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("写入同步文件失败：{e}"))?;
-    std::fs::rename(&temp, &target).map_err(|e| format!("替换同步文件失败：{e}"))?;
-    Ok(())
-}
-
-fn read_remote(dir: &Path, key: &[u8]) -> Result<Option<SyncPayload>, String> {
-    let path = dir.join(SYNC_FILE);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("读取同步文件失败：{error}")),
-    };
-    let raw: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("同步文件格式无效：{e}"))?;
-    decrypt_payload(key, &raw).map(Some)
-}
-
 pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
     let config = config_of(state)?;
     let salt = config
@@ -390,9 +407,9 @@ pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_P as u64) as u32;
     let key = derive_kek(passphrase, &salt, m, t, p)?;
-    if let Some(dir) = enabled_and_dir(&config) {
-        if read_remote(&dir, &key)?.is_none() {
-            // 首次解锁但远端为空：允许，后续推送会创建
+    if config.get("enabled").and_then(Value::as_bool) == Some(true) {
+        if let Ok((remote, _)) = remote_for(state) {
+            let _ = remote_read_payload(&remote, &key);
         }
     }
     let remember = config
@@ -434,8 +451,6 @@ pub fn sync_now(state: &AppState) -> CmdResult<Value> {
 }
 
 fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
-    let config = config_of(state)?;
-    let dir = enabled_and_dir(&config).ok_or_else(|| "同步未启用".to_string())?;
     let key = state
         .sync
         .kek
@@ -443,48 +458,61 @@ fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
         .map_err(|_| "同步状态不可用".to_string())?
         .clone()
         .ok_or_else(|| "同步已锁定，请先输入同步口令".to_string())?;
-
-    let (local, tombstones) = load_local(state)?;
-    let config = config_of(state)?;
+    let (remote, config) = remote_for(state)?;
     let last_sync = config.get("lastSync").and_then(Value::as_i64).unwrap_or(0);
-    let remote = read_remote(&dir, &key)?;
-    let (mut merged, merged_tombstones, conflicts, pending) = match remote {
-        Some(remote) => {
-            let conflicts = detect_conflicts(&local, &remote.accounts, last_sync);
-            let pending = conflict_details(&local, &remote.accounts, &conflicts);
-            let (merged, merged_tombstones) = merge(&local, &tombstones, &remote);
-            (merged, merged_tombstones, conflicts, pending)
-        }
-        None => (local.clone(), tombstones.clone(), Vec::new(), Vec::new()),
-    };
-    // 冲突账号先保留本机版本，等用户选择后再写入云端
-    for id in &conflicts {
-        if let Some(local_account) = local.iter().find(|item| &item.id == id) {
-            for slot in merged.iter_mut() {
-                if &slot.id == id {
-                    *slot = local_account.clone();
+
+    for _attempt in 0..3 {
+        let (local, tombstones) = load_local(state)?;
+        let remote_file = remote_read_payload(&remote, &key)?;
+        let (mut merged, merged_tombstones, conflicts, pending, etag) = match remote_file {
+            Some((remote_payload, etag)) => {
+                let conflicts = detect_conflicts(&local, &remote_payload.accounts, last_sync);
+                let pending = conflict_details(&local, &remote_payload.accounts, &conflicts);
+                let (merged, merged_tombstones) = merge(&local, &tombstones, &remote_payload);
+                (merged, merged_tombstones, conflicts, pending, etag)
+            }
+            None => (
+                local.clone(),
+                tombstones.clone(),
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+        };
+        // 冲突账号先保留本机版本，等用户选择后再写入云端
+        for id in &conflicts {
+            if let Some(local_account) = local.iter().find(|item| &item.id == id) {
+                for slot in merged.iter_mut() {
+                    if &slot.id == id {
+                        *slot = local_account.clone();
+                    }
                 }
             }
         }
-    }
-    if let Ok(mut store) = state.store.lock() {
-        store.update_settings(&json!({
-            "sync": {
-                "lastConflicts": conflicts,
-                "pendingConflicts": pending
+        save_local(state, &merged, &merged_tombstones)?;
+        if let Ok(mut store) = state.store.lock() {
+            store.update_settings(&json!({
+                "sync": {
+                    "lastConflicts": conflicts,
+                    "pendingConflicts": pending
+                }
+            }));
+            store.flush();
+        }
+        let payload = current_payload(state, &merged, &merged_tombstones);
+        match remote_write_payload(&remote, &key, &payload, etag.as_deref()) {
+            Ok(_) => {
+                return Ok(json!({
+                    "accounts": merged.len(),
+                    "updatedAt": payload.updated_at,
+                    "conflicts": conflicts.len()
+                }));
             }
-        }));
-        store.flush();
+            Err(error) if is_conflict(&error) => continue,
+            Err(error) => return Err(error),
+        }
     }
-    save_local(state, &merged, &merged_tombstones)?;
-    let payload = current_payload(state, &merged, &merged_tombstones);
-    write_remote(&dir, &key, &payload)?;
-
-    Ok(json!({
-        "accounts": merged.len(),
-        "updatedAt": payload.updated_at,
-        "conflicts": conflicts.len()
-    }))
+    Err("同步冲突（远端同时被修改），请重试".to_string())
 }
 
 pub fn spawn_push(app: tauri::AppHandle) {
@@ -494,7 +522,7 @@ pub fn spawn_push(app: tauri::AppHandle) {
                 Ok(store) => store.setting("sync"),
                 Err(_) => return,
             };
-            if enabled_and_dir(&config).is_none() {
+            if config.get("enabled").and_then(Value::as_bool) != Some(true) {
                 return;
             }
             let unlocked = state
@@ -547,15 +575,14 @@ pub fn sync_conflicts(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
 /// 解决单个冲突：choice = "local"（保留本机）或 "remote"（保留云端）。
 pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<Value> {
     let config = config_of(state)?;
-    let dir = enabled_and_dir(&config).ok_or_else(|| "同步未启用".to_string())?;
-    let key = state
+    let _ = remote_for(state)?;
+    let _ = state
         .sync
         .kek
         .lock()
         .map_err(|_| "同步状态不可用".to_string())?
         .clone()
         .ok_or_else(|| "同步已锁定".to_string())?;
-    let _ = (&dir, &key);
     let (mut local, tombstones) = load_local(state)?;
     let pending_entry = config
         .get("pendingConflicts")
@@ -608,7 +635,7 @@ pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<V
 }
 
 #[tauri::command]
-pub fn sync_resolve(
+pub async fn sync_resolve(
     state: tauri::State<'_, AppState>,
     id: String,
     choice: String,
@@ -619,27 +646,45 @@ pub fn sync_resolve(
 #[tauri::command]
 pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
     let config = config_of(&state)?;
-    let dir = config
-        .get("dir")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
     let enabled = config
         .get("enabled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let kind = config.get("kind").and_then(Value::as_str).unwrap_or("");
+    // 状态查询不读钥匙串，避免每次打开设置/Auth 都触发系统授权
+    let label = match kind {
+        "icloud" => "iCloud Drive".to_string(),
+        "webdav" => {
+            let url = config
+                .get("webdav")
+                .and_then(|value| value.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if url.is_empty() {
+                "WebDAV".to_string()
+            } else {
+                format!("WebDAV · {url}")
+            }
+        }
+        "" => "未配置".to_string(),
+        _ => "本地文件夹（旧）".to_string(),
+    };
     let unlocked = state
         .sync
         .kek
         .lock()
         .map(|kek| kek.is_some())
         .unwrap_or(false);
-    let file_exists = !dir.is_empty() && Path::new(&dir).join(SYNC_FILE).exists();
     Ok(json!({
         "enabled": enabled,
-        "dir": dir,
+        "kind": kind,
+        "label": label,
+        "icloudAvailable": crate::sync_remote::icloud_available(),
+        "webdav": {
+            "url": config.get("webdav").and_then(|v| v.get("url")).and_then(Value::as_str).unwrap_or(""),
+            "username": config.get("webdav").and_then(|v| v.get("username")).and_then(Value::as_str).unwrap_or(""),
+        },
         "unlocked": unlocked,
-        "fileExists": file_exists,
         "lastSync": config.get("lastSync").and_then(Value::as_i64).unwrap_or(0),
         "remember": config.get("remember").and_then(Value::as_bool).unwrap_or(false),
         "lastError": config.get("lastError").and_then(Value::as_str).unwrap_or(""),
@@ -651,104 +696,27 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
     }))
 }
 
-/// 推荐同步目录：优先 iCloud Drive，否则用户主目录下的 EasyTranslateSync。
 #[tauri::command]
-pub fn sync_default_dir() -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let icloud = Path::new(&home).join("Library/Mobile Documents/com~apple~CloudDocs");
-    if icloud.is_dir() {
-        icloud.join("EasyTranslate").display().to_string()
-    } else {
-        Path::new(&home)
-            .join("EasyTranslateSync")
-            .display()
-            .to_string()
-    }
-}
-
-/// 应用内目录浏览：列出一级子目录，供设置页选择同步目录。
-#[tauri::command]
-pub fn sync_browse(path: Option<String>) -> CmdResult<Value> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut dir = PathBuf::from(path.unwrap_or_else(|| home.clone()));
-    while !dir.is_dir() {
-        match dir.parent().map(PathBuf::from) {
-            Some(parent) => dir = parent,
-            None => {
-                dir = PathBuf::from(&home);
-                break;
-            }
-        }
-    }
-    let mut dirs = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
-                continue;
-            }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if !file_type.is_dir() {
-                continue;
-            }
-            dirs.push(json!({
-                "name": name,
-                "path": entry.path().display().to_string(),
-            }));
-        }
-    }
-    dirs.sort_by(|a, b| {
-        a.get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_lowercase()
-            .cmp(
-                &b.get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_lowercase(),
-            )
-    });
-    dirs.truncate(300);
-    Ok(json!({
-        "path": dir.display().to_string(),
-        "parent": dir.parent().map(|parent| parent.display().to_string()),
-        "dirs": dirs,
-    }))
+pub async fn sync_test(provider: Value) -> CmdResult<Value> {
+    let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
+    let password = provider
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(webdav_password);
+    let mut config = provider.clone();
+    config["enabled"] = json!(true);
+    config["kind"] = json!(kind);
+    let remote = RemoteKind::from_config(&config, password)?;
+    let message = remote.test()?;
+    Ok(json!({ "ok": true, "label": remote.label(), "message": message }))
 }
 
 #[tauri::command]
-pub async fn sync_pick_dir(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-) -> CmdResult<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
-    // 非阻塞选择器：设置父窗口，避免对话框出现在其他窗口后面
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.dialog()
-        .file()
-        .set_parent(&window)
-        .pick_folder(move |path| {
-            let _ = tx.send(path);
-        });
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        rx.recv_timeout(std::time::Duration::from_secs(300))
-            .ok()
-            .flatten()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(picked
-        .and_then(|file| file.into_path().ok())
-        .map(|path| path.display().to_string()))
-}
-
-#[tauri::command]
-pub fn sync_enable(
+pub async fn sync_enable(
     state: tauri::State<'_, AppState>,
-    dir: String,
+    provider: Value,
     passphrase: String,
     remember: Option<bool>,
 ) -> CmdResult<Value> {
@@ -756,29 +724,58 @@ pub fn sync_enable(
     if passphrase.trim().len() < 8 {
         return Err("同步口令至少 8 位".to_string());
     }
-    let dir_path = PathBuf::from(&dir);
-    std::fs::create_dir_all(&dir_path).map_err(|e| format!("无法创建同步目录：{e}"))?;
+    let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "icloud" | "webdav") {
+        return Err("请选择同步服务".to_string());
+    }
+    let password = provider
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(webdav_password);
+    let mut candidate = provider.clone();
+    candidate["enabled"] = json!(true);
+    candidate["kind"] = json!(kind);
+    let remote = RemoteKind::from_config(&candidate, password.clone())?;
+    let label = remote.label();
+    remote.test()?;
+
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|_| "无法生成随机盐".to_string())?;
     let key = derive_kek(&passphrase, &salt, DEFAULT_M, DEFAULT_T, DEFAULT_P)?;
     let (local, tombstones) = load_local(&state)?;
     let payload = current_payload(&state, &local, &tombstones);
-    write_remote(&dir_path, &key, &payload)?;
+    remote_write_payload(&remote, &key, &payload, None)?;
+
     {
         let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
-        store.update_settings(&json!({
-            "sync": {
-                "enabled": true,
-                "dir": dir,
-                "salt": B64.encode(salt),
-                "m": DEFAULT_M,
-                "t": DEFAULT_T,
-                "p": DEFAULT_P,
-                "lastSync": now_ms(),
-                "remember": remember,
-            }
-        }));
+        let mut sync = json!({
+            "enabled": true,
+            "kind": kind,
+            "salt": B64.encode(salt),
+            "m": DEFAULT_M,
+            "t": DEFAULT_T,
+            "p": DEFAULT_P,
+            "lastSync": now_ms(),
+            "lastError": Value::Null,
+            "remember": remember,
+        });
+        if kind == "webdav" {
+            sync["webdav"] = json!({
+                "url": provider.get("url").and_then(Value::as_str).unwrap_or(""),
+                "username": provider.get("username").and_then(Value::as_str).unwrap_or(""),
+            });
+        }
+        store.update_settings(&json!({ "sync": sync }));
         store.flush();
+    }
+    if kind == "webdav" {
+        if let Some(password) = password {
+            remember_webdav_password(&password)?;
+        }
+    } else {
+        forget_webdav_password();
     }
     if remember {
         let _ = remember_key(&key);
@@ -790,11 +787,11 @@ pub fn sync_enable(
         .kek
         .lock()
         .map_err(|_| "同步状态不可用".to_string())? = Some(key);
-    Ok(json!({ "enabled": true, "accounts": local.len() }))
+    Ok(json!({ "enabled": true, "label": label, "accounts": local.len() }))
 }
 
 #[tauri::command]
-pub fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+pub async fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
     let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
     store.update_settings(&json!({
         "sync": { "enabled": false, "lastSync": 0 }
@@ -807,23 +804,41 @@ pub fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
         .lock()
         .map_err(|_| "同步状态不可用".to_string())? = None;
     forget_key();
+    forget_webdav_password();
     Ok(())
 }
 
 #[tauri::command]
-pub fn sync_unlock(state: tauri::State<'_, AppState>, passphrase: String) -> CmdResult<Value> {
+pub async fn sync_unlock(
+    state: tauri::State<'_, AppState>,
+    passphrase: String,
+) -> CmdResult<Value> {
     unlock(&state, &passphrase)?;
     sync_now(&state)
 }
 
 #[tauri::command]
-pub fn sync_run(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
+pub async fn sync_run(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
     sync_now(&state)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_remote::SYNC_FILE;
+    use std::path::Path;
+
+    fn folder(dir: &Path) -> RemoteKind {
+        RemoteKind::Folder {
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    fn read_payload(dir: &Path, key: &[u8]) -> Option<SyncPayload> {
+        let (bytes, _) = folder(dir).read().ok()??;
+        let raw: Value = serde_json::from_slice(&bytes).ok()?;
+        decrypt_payload(key, &raw).ok()
+    }
 
     fn account(id: &str, ts: i64, secret: &str) -> TotpAccount {
         TotpAccount {
@@ -899,7 +914,7 @@ mod tests {
         let result = sync_now(&state).unwrap();
         assert_eq!(result["accounts"], 1);
         assert!(sync_dir.join(SYNC_FILE).exists());
-        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
+        let remote = read_payload(&sync_dir, key.as_slice()).unwrap();
         assert_eq!(remote.accounts.len(), 1);
         assert_eq!(remote.accounts[0].secret, "AAA");
 
@@ -908,7 +923,7 @@ mod tests {
         save_local(&state, &more, &BTreeMap::new()).unwrap();
         let result = sync_now(&state).unwrap();
         assert_eq!(result["accounts"], 2);
-        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
+        let remote = read_payload(&sync_dir, key.as_slice()).unwrap();
         assert_eq!(remote.accounts.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1005,31 +1020,6 @@ mod tests {
     }
 
     #[test]
-    fn browse_lists_only_visible_directories() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("et-sync-browse-{stamp}"));
-        std::fs::create_dir_all(root.join("zeta")).unwrap();
-        std::fs::create_dir_all(root.join("alpha")).unwrap();
-        std::fs::create_dir_all(root.join(".hidden")).unwrap();
-        std::fs::write(root.join("file.txt"), b"x").unwrap();
-        let result = sync_browse(Some(root.display().to_string())).unwrap();
-        let names: Vec<&str> = result["dirs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["alpha", "zeta"]);
-        assert_eq!(result["path"], root.display().to_string());
-        let fallback = sync_browse(Some(root.join("nope/child").display().to_string())).unwrap();
-        assert_eq!(fallback["path"], root.display().to_string());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn detect_conflicts_after_last_sync() {
         let local = vec![account("a", 100, "LOCAL"), account("b", 100, "SAME")];
         let remote = vec![account("a", 120, "REMOTE"), account("b", 120, "SAME")];
@@ -1056,7 +1046,7 @@ mod tests {
             accounts: vec![account("a", 120, "REMOTE")],
             tombstones: BTreeMap::new(),
         };
-        write_remote(&sync_dir, &key, &remote_payload).unwrap();
+        remote_write_payload(&folder(&sync_dir), &key, &remote_payload, None).unwrap();
 
         let mut device_b = AppState::new(root.join("store-b"));
         device_b.vault = crate::auth::Vault::with_test_key(vec![8u8; 32]);
@@ -1100,7 +1090,7 @@ mod tests {
         resolve_conflict(&device_b, "a", "remote").unwrap();
         let (local, _) = load_local(&device_b).unwrap();
         assert_eq!(local[0].secret, "REMOTE", "选择云端后应使用云端版本");
-        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
+        let remote = read_payload(&sync_dir, key.as_slice()).unwrap();
         assert_eq!(remote.accounts[0].secret, "REMOTE");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1119,7 +1109,7 @@ mod tests {
         resolve_conflict(&device_b, "a", "local").unwrap();
         let (local, _) = load_local(&device_b).unwrap();
         assert_eq!(local[0].secret, "LOCAL");
-        let remote = read_remote(&sync_dir, key.as_slice()).unwrap().unwrap();
+        let remote = read_payload(&sync_dir, key.as_slice()).unwrap();
         assert_eq!(remote.accounts[0].secret, "LOCAL", "保留本机后应推送到云端");
         let _ = std::fs::remove_dir_all(&root);
     }

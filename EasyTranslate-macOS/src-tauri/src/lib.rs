@@ -13,6 +13,7 @@ mod shortcuts;
 mod state;
 mod store;
 mod sync;
+mod sync_remote;
 mod tools;
 mod translate;
 mod tray;
@@ -356,10 +357,8 @@ pub fn run() {
             tools::json_path,
             auth_commands::auth_list,
             sync::sync_status,
-            sync::sync_pick_dir,
-            sync::sync_default_dir,
-            sync::sync_browse,
             sync::sync_enable,
+            sync::sync_test,
             sync::sync_disable,
             sync::sync_unlock,
             sync::sync_restore,

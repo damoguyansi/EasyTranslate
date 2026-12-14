@@ -51,7 +51,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 et-core = { path = "crates/et-core" }
 et-macos = { path = "crates/et-macos" }
-reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "brotli", "rustls-tls", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "brotli", "rustls-tls", "socks", "blocking"] }
 system-configuration = "0.7"
 keyring = { version = "3", features = ["apple-native"] }
 aes-gcm = "0.10"
