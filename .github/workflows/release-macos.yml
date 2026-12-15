@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     defaults:
       run:
         working-directory: EasyTranslate-macOS
