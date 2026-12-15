@@ -100,7 +100,7 @@ fn system_proxy() -> Option<reqwest::Proxy> {
     }
     // 系统设置里的「忽略这些主机与域的代理设置」；`*.local` 转成 NoProxy 认识的 `.local`
     let exceptions: Vec<String> = proxies
-        .find(&CFString::new("ExceptionsList"))
+        .find(CFString::new("ExceptionsList"))
         .and_then(|value| value.downcast::<CFArray>())
         .map(|list| {
             list.get_all_values()
