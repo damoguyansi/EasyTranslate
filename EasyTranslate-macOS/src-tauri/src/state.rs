@@ -28,6 +28,9 @@ pub struct AppState {
     pub translate_cache: TranslationCache,
     pub dict_cache: DictionaryCache,
     pub vault: Vault,
+    /// 本地保险箱「读 → 改 → 写」的互斥锁：账号增删改与同步合并都要持有，避免互相覆盖。
+    /// 只覆盖本地读写，不跨网络请求；加锁顺序：sync.lock → vault_lock → store。
+    pub vault_lock: Mutex<()>,
     /// 翻译请求代号：只有最新一次的结果会被返回
     pub translate_generation: AtomicU64,
     pub capture: CaptureManager,
@@ -51,6 +54,7 @@ impl AppState {
             translate_cache: TranslationCache::default(),
             dict_cache: DictionaryCache::default(),
             vault: Vault::new(),
+            vault_lock: Mutex::new(()),
             translate_generation: AtomicU64::new(0),
             capture: CaptureManager::new(),
             workspace_payload: Mutex::new(None),

@@ -119,6 +119,7 @@ pub fn run() {
             let boot = started_at();
             let data_dir = app.path().app_data_dir()?;
             app.manage(AppState::new(data_dir));
+            sync::scrub_plaintext_conflicts(&app.state::<AppState>());
             tracing::info!(target: "perf", phase = "state", ms = boot.elapsed().as_millis() as u64, "startup phase");
 
             #[cfg(target_os = "macos")]

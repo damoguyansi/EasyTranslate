@@ -23,6 +23,18 @@ const KEYCHAIN_ACCOUNT: &str = "sync-kek";
 const DEFAULT_M: u32 = 65536;
 const DEFAULT_T: u32 = 3;
 const DEFAULT_P: u32 = 1;
+/// 远端文件里的 KDF 参数不可信：下限防恶意服务器降级后离线爆破，上限防超大内存拖垮进程。
+#[cfg(not(test))]
+const MIN_M: u32 = 19_456;
+#[cfg(test)]
+const MIN_M: u32 = 4096;
+#[cfg(not(test))]
+const MIN_T: u32 = 2;
+#[cfg(test)]
+const MIN_T: u32 = 1;
+const MAX_M: u32 = 1 << 20;
+const MAX_T: u32 = 10;
+const MAX_P: u32 = 8;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -88,26 +100,40 @@ impl KdfParams {
     }
 
     /// 新设备从远端密文里读 KDF 参数（salt 随密文存储，不是秘密）。
-    fn from_remote(raw: &Value) -> Option<Self> {
-        let salt = B64.decode(raw.get("s").and_then(Value::as_str)?).ok()?;
-        if salt.len() != 16 {
-            return None;
+    /// 旧文件缺 salt 时返回 `Ok(None)`；参数超出安全范围时报错。
+    fn from_remote(raw: &Value) -> Result<Option<Self>, String> {
+        let Some(salt) = raw
+            .get("s")
+            .and_then(Value::as_str)
+            .and_then(|value| B64.decode(value).ok())
+            .filter(|salt| salt.len() == 16)
+        else {
+            return Ok(None);
+        };
+        let field = |key: &str, default: u32| {
+            raw.get(key)
+                .and_then(Value::as_u64)
+                .unwrap_or(default as u64)
+        };
+        let (m, t, p) = (
+            field("m", DEFAULT_M),
+            field("t", DEFAULT_T),
+            field("p", DEFAULT_P),
+        );
+        let in_range = (MIN_M as u64..=MAX_M as u64).contains(&m)
+            && (MIN_T as u64..=MAX_T as u64).contains(&t)
+            && (1..=MAX_P as u64).contains(&p);
+        if !in_range {
+            return Err(format!(
+                "云端同步文件的口令派生参数异常（m={m}, t={t}, p={p}），已拒绝使用"
+            ));
         }
-        Some(Self {
+        Ok(Some(Self {
             salt,
-            m: raw
-                .get("m")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_M as u64) as u32,
-            t: raw
-                .get("t")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_T as u64) as u32,
-            p: raw
-                .get("p")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_P as u64) as u32,
-        })
+            m: m as u32,
+            t: t as u32,
+            p: p as u32,
+        }))
     }
 
     fn random() -> Result<Self, String> {
@@ -240,6 +266,42 @@ pub fn detect_conflicts(local: &[TotpAccount], remote: &[TotpAccount]) -> Vec<St
     conflicts
 }
 
+/// 冲突记录的明文部分：只留展示用元数据，`local` / `remote`（含 secret）另行加密存放。
+fn pending_metadata(pending: &[Value]) -> Vec<Value> {
+    pending
+        .iter()
+        .map(|item| {
+            let mut item = item.clone();
+            if let Some(object) = item.as_object_mut() {
+                object.remove("local");
+                object.remove("remote");
+            }
+            item
+        })
+        .collect()
+}
+
+/// 4.0.0 曾把含 secret 的冲突详情明文写进 store.json；启动时剔除（不碰钥匙串）。
+pub fn scrub_plaintext_conflicts(state: &AppState) {
+    let Ok(mut store) = state.store.lock() else {
+        return;
+    };
+    let pending = store.setting("sync/pendingConflicts");
+    let Some(items) = pending.as_array() else {
+        return;
+    };
+    if !items
+        .iter()
+        .any(|item| item.get("local").is_some() || item.get("remote").is_some())
+    {
+        return;
+    }
+    store.update_settings(&json!({
+        "sync": { "pendingConflicts": pending_metadata(items) }
+    }));
+    store.flush();
+}
+
 /// 前端字段可能扁平或嵌套，统一成 RemoteKind 期望的结构。
 fn normalize_provider(provider: &Value) -> Result<Value, String> {
     let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -296,6 +358,7 @@ fn remote_for(state: &AppState) -> Result<(RemoteKind, Value), String> {
     Ok((remote, config))
 }
 
+#[cfg(test)]
 fn remote_read_payload(
     remote: &RemoteKind,
     key: &[u8],
@@ -331,6 +394,7 @@ fn config_of(state: &AppState) -> Result<Value, String> {
 
 /// 旧版本账号可能没有 _ts：用 created_at 作为初始时间，避免合并时被当成 0 覆盖。
 fn normalize_local_timestamps(state: &AppState) -> Result<(), String> {
+    let _vault_guard = lock_vault(state)?;
     let (mut accounts, tombstones) = load_local(state)?;
     let mut changed = false;
     for account in &mut accounts {
@@ -343,6 +407,13 @@ fn normalize_local_timestamps(state: &AppState) -> Result<(), String> {
         save_local(state, &accounts, &tombstones)?;
     }
     Ok(())
+}
+
+fn lock_vault(state: &AppState) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    state
+        .vault_lock
+        .lock()
+        .map_err(|_| "保险箱状态不可用".to_string())
 }
 
 fn load_local(state: &AppState) -> Result<(Vec<TotpAccount>, BTreeMap<String, i64>), String> {
@@ -512,22 +583,27 @@ pub fn sync_restore(state: tauri::State<'_, AppState>) -> CmdResult<bool> {
 pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
     let config = config_of(state)?;
     let enabled = config.get("enabled").and_then(Value::as_bool) == Some(true);
-    let remote_params = if enabled {
-        remote_for(state).ok().and_then(|(remote, _)| {
-            remote.read().ok().flatten().and_then(|(bytes, _)| {
-                serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|raw| KdfParams::from_remote(&raw))
-            })
-        })
+    // 远端不可达时无法校验，只能先按本机参数解锁；能读到远端就必须解密成功
+    let remote_raw: Option<Value> = if enabled {
+        remote_for(state)
+            .ok()
+            .and_then(|(remote, _)| remote.read().ok().flatten())
+            .and_then(|(bytes, _)| serde_json::from_slice(&bytes).ok())
     } else {
         None
+    };
+    let remote_params = match &remote_raw {
+        Some(raw) => KdfParams::from_remote(raw)?,
+        None => None,
     };
     let params = remote_params
         .clone()
         .or_else(|| KdfParams::from_config(&config))
         .ok_or_else(|| "尚未启用同步".to_string())?;
     let key = params.derive(passphrase)?;
+    if let Some(raw) = &remote_raw {
+        decrypt_payload(&key, raw)?;
+    }
     if let Some(remote_params) = remote_params {
         if let Ok(mut store) = state.store.lock() {
             store.update_settings(&json!({
@@ -539,11 +615,6 @@ pub fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
                 }
             }));
             store.flush();
-        }
-    }
-    if enabled {
-        if let Ok((remote, _)) = remote_for(state) {
-            let _ = remote_read_payload(&remote, &key);
         }
     }
     let remember = config
@@ -627,8 +698,9 @@ fn sync_once(
     remote: &RemoteKind,
     params: &KdfParams,
 ) -> CmdResult<Value> {
-    let (local, tombstones) = load_local(state)?;
     let entries = decrypt_remote_entries(remote, key)?;
+    let vault_guard = lock_vault(state)?;
+    let (local, tombstones) = load_local(state)?;
     let mut merged = local.clone();
     let mut merged_tombstones = tombstones.clone();
     let mut conflicts: Vec<String> = Vec::new();
@@ -676,15 +748,21 @@ fn sync_once(
         }
     }
     save_local(state, &merged, &merged_tombstones)?;
+    let sealed = state
+        .vault
+        .seal(json!(pending).to_string().as_bytes())?;
     if let Ok(mut store) = state.store.lock() {
         store.update_settings(&json!({
             "sync": {
                 "lastConflicts": conflicts,
-                "pendingConflicts": pending
+                "pendingConflicts": pending_metadata(&pending),
+                "pendingSealed": sealed
             }
         }));
         store.flush();
     }
+    // 本地已落盘；上传不持锁，期间的本地改动会由它自己的 spawn_push 再同步一次
+    drop(vault_guard);
     let payload = current_payload(state, &merged, &merged_tombstones);
     let unchanged = main_payload
         .as_ref()
@@ -902,7 +980,6 @@ pub fn sync_conflicts(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
 
 /// 解决单个冲突：choice = "local"（保留本机）或 "remote"（保留云端）。
 pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<Value> {
-    let config = config_of(state)?;
     let _ = remote_for(state)?;
     let _ = state
         .sync
@@ -911,16 +988,24 @@ pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<V
         .map_err(|_| "同步状态不可用".to_string())?
         .clone()
         .ok_or_else(|| "同步已锁定".to_string())?;
+    let vault_guard = lock_vault(state)?;
+    let config = config_of(state)?;
     let (mut local, tombstones) = load_local(state)?;
-    let pending_entry = config
-        .get("pendingConflicts")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
-        })
+    let stored = config
+        .get("pendingSealed")
+        .filter(|value| value.is_object());
+    let mut sealed_pending: Vec<Value> = match stored {
+        Some(sealed) => serde_json::from_slice(&state.vault.open(sealed)?)
+            .map_err(|_| "冲突数据损坏".to_string())?,
+        None => Vec::new(),
+    };
+    let pending_entry = sealed_pending
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
         .cloned();
+    if pending_entry.is_none() && choice == "remote" {
+        return Err("这条冲突记录已失效，请先点击「立即同步」重新检测".to_string());
+    }
     let chosen_source = pending_entry
         .as_ref()
         .and_then(|entry| {
@@ -952,12 +1037,18 @@ pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<V
         .into_iter()
         .filter(|item| item.get("id").and_then(Value::as_str) != Some(id))
         .collect();
+    sealed_pending.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+    let sealed = state
+        .vault
+        .seal(json!(sealed_pending).to_string().as_bytes())?;
     if let Ok(mut store) = state.store.lock() {
         store.update_settings(&json!({
-            "sync": { "pendingConflicts": pending }
+            "sync": { "pendingConflicts": pending, "pendingSealed": sealed }
         }));
         store.flush();
     }
+    // sync_now 会先拿 sync.lock 再拿 vault_lock，这里必须先释放，避免反序加锁死锁
+    drop(vault_guard);
     let result = sync_now(state)?;
     Ok(result)
 }
@@ -994,7 +1085,7 @@ fn sync_preview_impl(state: &AppState, provider: Value, passphrase: String) -> C
     for entry in entries {
         let raw: Value = serde_json::from_slice(&entry.bytes)
             .map_err(|e| format!("同步文件 {} 格式无效：{e}", entry.name))?;
-        let params = KdfParams::from_remote(&raw).ok_or_else(|| {
+        let params = KdfParams::from_remote(&raw)?.ok_or_else(|| {
             "云端文件来自旧版本且缺少 salt；请先在原电脑升级并重新同步".to_string()
         })?;
         let key = params.derive(&passphrase)?;
@@ -1142,7 +1233,7 @@ fn sync_enable_impl(
         Some((bytes, _)) => {
             let raw: Value =
                 serde_json::from_slice(bytes).map_err(|e| format!("同步文件格式无效：{e}"))?;
-            KdfParams::from_remote(&raw)
+            KdfParams::from_remote(&raw)?
                 .or_else(|| KdfParams::from_config(&existing))
                 .ok_or_else(|| {
                     "云端文件来自旧版本且缺少 salt；请先在原电脑升级并重新同步".to_string()
@@ -1570,7 +1661,7 @@ mod tests {
             tombstones: BTreeMap::new(),
         };
         let encrypted = encrypt_payload(&key, &payload, &params).unwrap();
-        let parsed = KdfParams::from_remote(&encrypted).unwrap();
+        let parsed = KdfParams::from_remote(&encrypted).unwrap().unwrap();
         assert_eq!(parsed.salt, params.salt);
         assert_eq!(parsed.m, params.m);
         let key_b = parsed.derive("pass phrase").unwrap();
@@ -1750,6 +1841,11 @@ mod tests {
         assert_eq!(result["conflicts"], 1);
         let (local, _) = load_local(&device_b).unwrap();
         assert_eq!(local[0].secret, "LOCAL", "冲突账号应保留本机版本");
+        let plain = serde_json::to_string(&config_of(&device_b).unwrap()).unwrap();
+        assert!(
+            !plain.contains("REMOTE") && !plain.contains("LOCAL"),
+            "冲突详情不得以明文出现在设置里"
+        );
 
         resolve_conflict(&device_b, "a", "remote").unwrap();
         let (local, _) = load_local(&device_b).unwrap();
@@ -1775,6 +1871,47 @@ mod tests {
         assert_eq!(local[0].secret, "LOCAL");
         let remote = read_payload(&sync_dir, key.as_slice()).unwrap();
         assert_eq!(remote.accounts[0].secret, "LOCAL", "保留本机后应推送到云端");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_kdf_params_out_of_range_are_rejected() {
+        let params = test_params();
+        let payload = SyncPayload::default();
+        let mut raw = encrypt_payload(&[0u8; 32], &payload, &params).unwrap();
+        raw["m"] = json!(8);
+        assert!(KdfParams::from_remote(&raw).is_err());
+        raw["m"] = json!(u64::from(u32::MAX) + 1);
+        assert!(KdfParams::from_remote(&raw).is_err());
+        raw["m"] = json!(4096);
+        raw["t"] = json!(0);
+        assert!(KdfParams::from_remote(&raw).is_err());
+        raw.as_object_mut().unwrap().remove("s");
+        assert!(KdfParams::from_remote(&raw).unwrap().is_none());
+    }
+
+    #[test]
+    fn unlock_rejects_wrong_passphrase() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-unlock-{stamp}"));
+        let sync_dir = root.join("cloud");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let params = test_params();
+        let key = params.derive("pass phrase").unwrap();
+        let payload = SyncPayload::default();
+        remote_write_payload(&folder(&sync_dir), &key, &payload, &params, None).unwrap();
+
+        let state = AppState::new(root.join("store"));
+        state.store.lock().unwrap().update_settings(&json!({
+            "sync": { "enabled": true, "dir": sync_dir.display().to_string() }
+        }));
+        assert!(unlock(&state, "wrong passphrase").is_err());
+        assert!(state.sync.kek.lock().unwrap().is_none(), "错误口令不得解锁");
+        unlock(&state, "pass phrase").unwrap();
+        assert!(state.sync.kek.lock().unwrap().is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

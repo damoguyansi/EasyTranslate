@@ -135,6 +135,19 @@ impl Vault {
         }
     }
 
+    /// 用保险箱密钥加密任意字节，返回 `{ n, d }`；用于需要落盘但含 secret 的附属数据。
+    pub fn seal(&self, plain: &[u8]) -> Result<Value, String> {
+        let (nonce, ciphertext) = self.encrypt(plain)?;
+        Ok(json!({ "n": nonce, "d": ciphertext }))
+    }
+
+    pub fn open(&self, sealed: &Value) -> Result<Vec<u8>, String> {
+        self.decrypt(
+            sealed.get("d").and_then(Value::as_str).unwrap_or_default(),
+            sealed.get("n").and_then(Value::as_str).unwrap_or_default(),
+        )
+    }
+
     fn encrypt(&self, plain: &[u8]) -> Result<(String, String), String> {
         let key = self.key()?;
         let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "保险箱密钥无效".to_string())?;

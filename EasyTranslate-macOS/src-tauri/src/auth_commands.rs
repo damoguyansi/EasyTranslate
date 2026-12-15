@@ -43,6 +43,14 @@ fn persist(app: &AppHandle, state: &AppState, accounts: &[TotpAccount]) -> CmdRe
     Ok(())
 }
 
+/// 账号读改写全程持有，防止后台同步在此期间用旧列表覆盖保险箱。
+fn lock_vault(state: &AppState) -> CmdResult<std::sync::MutexGuard<'_, ()>> {
+    state
+        .vault_lock
+        .lock()
+        .map_err(|_| "保险箱状态不可用".to_string())
+}
+
 fn load_accounts(state: &AppState) -> CmdResult<(Vec<TotpAccount>, bool)> {
     let raw = read_raw(state)?;
     let (accounts, migrated) = state.vault.load(raw.as_ref())?;
@@ -58,6 +66,7 @@ fn load_accounts(state: &AppState) -> CmdResult<(Vec<TotpAccount>, bool)> {
 
 #[tauri::command]
 pub fn auth_list(state: State<'_, AppState>) -> CmdResult<Value> {
+    let _guard = lock_vault(&state)?;
     let (accounts, migrated) = load_accounts(&state)?;
     Ok(json!({
         "accounts": metadata(&accounts),
@@ -69,7 +78,10 @@ pub fn auth_list(state: State<'_, AppState>) -> CmdResult<Value> {
 pub fn auth_tick(state: State<'_, AppState>) -> CmdResult<Value> {
     let accounts = match state.vault.cached_accounts() {
         Some(accounts) => accounts,
-        None => load_accounts(&state)?.0,
+        None => {
+            let _guard = lock_vault(&state)?;
+            load_accounts(&state)?.0
+        }
     };
     let codes = totp::tick(&accounts, crate::now_ms());
     Ok(json!({ "codes": codes }))
@@ -108,6 +120,7 @@ pub fn auth_add_manual(
     state: State<'_, AppState>,
     fields: Value,
 ) -> CmdResult<Value> {
+    let _guard = lock_vault(&state)?;
     let (accounts, _) = load_accounts(&state)?;
     let account = totp::create_manual_account(input_from_value(&fields)).map_err(|e| e.message)?;
     let merged = totp::merge_accounts(&accounts, vec![account]);
@@ -123,6 +136,7 @@ pub fn auth_add_payload(
 ) -> CmdResult<Value> {
     let incoming = totp::parse_auth_payload(&text).map_err(|e| e.message)?;
     let imported = incoming.len();
+    let _guard = lock_vault(&state)?;
     let (accounts, _) = load_accounts(&state)?;
     let merged = totp::merge_accounts(&accounts, incoming);
     persist(&app, &state, &merged)?;
@@ -138,6 +152,7 @@ pub fn auth_update(
     account: Option<String>,
     remark: Option<String>,
 ) -> CmdResult<Value> {
+    let _guard = lock_vault(&state)?;
     let (mut accounts, _) = load_accounts(&state)?;
     let Some(item) = accounts.iter_mut().find(|a| a.id == id) else {
         return Err("账号不存在".to_string());
@@ -165,6 +180,7 @@ pub fn auth_update(
 
 #[tauri::command]
 pub fn auth_remove(app: AppHandle, state: State<'_, AppState>, id: String) -> CmdResult<Value> {
+    let _guard = lock_vault(&state)?;
     let (accounts, _) = load_accounts(&state)?;
     let filtered: Vec<TotpAccount> = accounts.into_iter().filter(|a| a.id != id).collect();
     persist(&app, &state, &filtered)?;
@@ -177,6 +193,7 @@ pub fn auth_reorder(
     state: State<'_, AppState>,
     ids: Vec<String>,
 ) -> CmdResult<Value> {
+    let _guard = lock_vault(&state)?;
     let (accounts, _) = load_accounts(&state)?;
     let reordered = totp::reorder_accounts(&accounts, &ids);
     persist(&app, &state, &reordered)?;
@@ -193,6 +210,7 @@ pub fn auth_paste(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Value
     }
     let incoming = totp::parse_auth_payload(&text).map_err(|e| e.message)?;
     let imported = incoming.len();
+    let _guard = lock_vault(&state)?;
     let (accounts, _) = load_accounts(&state)?;
     let merged = totp::merge_accounts(&accounts, incoming);
     persist(&app, &state, &merged)?;

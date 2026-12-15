@@ -38,7 +38,7 @@ fn proxy_from_env() -> Option<reqwest::Proxy> {
             let value = value.trim();
             if !value.is_empty() {
                 if let Ok(proxy) = reqwest::Proxy::all(value) {
-                    return Some(proxy);
+                    return Some(proxy.no_proxy(reqwest::NoProxy::from_env()));
                 }
             }
         }
@@ -49,6 +49,8 @@ fn proxy_from_env() -> Option<reqwest::Proxy> {
 #[cfg(target_os = "macos")]
 fn system_proxy() -> Option<reqwest::Proxy> {
     // 使用 system-configuration 依赖的 core-foundation 0.9，避免与其它版本的 CFType 混用
+    use system_configuration::core_foundation::array::CFArray;
+    use system_configuration::core_foundation::base::{CFType, TCFType};
     use system_configuration::core_foundation::number::CFNumber;
     use system_configuration::core_foundation::string::CFString;
     use system_configuration::dynamic_store::SCDynamicStoreBuilder;
@@ -74,9 +76,10 @@ fn system_proxy() -> Option<reqwest::Proxy> {
     };
     let enabled = |key: &str| number_value(key) != 0;
 
+    // 「HTTPS 代理」指承载 HTTPS 流量的代理，本身是明文 HTTP CONNECT，协议仍是 http://
     let (scheme, host, port) = if enabled("HTTPSEnable") {
         (
-            "https",
+            "http",
             string_value("HTTPSProxy"),
             number_value("HTTPSPort"),
         )
@@ -95,11 +98,30 @@ fn system_proxy() -> Option<reqwest::Proxy> {
     if host.is_empty() || port <= 0 {
         return None;
     }
+    // 系统设置里的「忽略这些主机与域的代理设置」；`*.local` 转成 NoProxy 认识的 `.local`
+    let exceptions: Vec<String> = proxies
+        .find(&CFString::new("ExceptionsList"))
+        .and_then(|value| value.downcast::<CFArray>())
+        .map(|list| {
+            list.get_all_values()
+                .into_iter()
+                .filter(|item| !item.is_null())
+                .filter_map(|item| {
+                    // SAFETY: 数组元素是系统返回的非空 CF 对象，get 规则会 retain 一次
+                    unsafe { CFType::wrap_under_get_rule(item) }.downcast::<CFString>()
+                })
+                .map(|item| {
+                    let item = item.to_string();
+                    item.strip_prefix('*').map(str::to_string).unwrap_or(item)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let url = format!("{scheme}://{host}:{port}");
     match reqwest::Proxy::all(&url) {
         Ok(proxy) => {
-            tracing::info!(%url, "使用系统代理");
-            Some(proxy)
+            tracing::info!(%url, ?exceptions, "使用系统代理");
+            Some(proxy.no_proxy(reqwest::NoProxy::from_string(&exceptions.join(","))))
         }
         Err(error) => {
             tracing::warn!(%error, %url, "系统代理配置无效");

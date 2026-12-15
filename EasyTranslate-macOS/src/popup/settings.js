@@ -1,6 +1,6 @@
 // 设置视图：开机启动、外观、翻译偏好、快捷键录制、权限状态
 import { api } from '../ui/api.js';
-import { $, $$, toast, openDialog, confirmDialog } from '../ui/dom.js';
+import { $, $$, esc, toast, openDialog, confirmDialog } from '../ui/dom.js';
 import { LANGUAGES } from '../core/language.js';
 import { state, saveSettings } from './state.js';
 import { eventToAccelerator, formatAccelerator } from './accelerator.js';
@@ -349,7 +349,7 @@ export function initSettings() {
       for (const item of conflicts) {
         const row = document.createElement('div');
         row.className = 'home-picker-row';
-        row.innerHTML = `<span>${item.issuer || item.id}<small class="muted"> · 本机/云端都改过</small></span>`;
+        row.innerHTML = `<span>${esc(item.issuer || item.id)}<small class="muted"> · 本机/云端都改过</small></span>`;
         const actions = document.createElement('div');
         actions.style.display = 'flex';
         actions.style.gap = '6px';
@@ -361,7 +361,7 @@ export function initSettings() {
           button.addEventListener('click', async () => {
             try {
               await api.invoke('sync_resolve', { id: item.id, choice });
-              row.innerHTML = `<span>${item.issuer || item.id}<small class="muted"> · 已处理</small></span>`;
+              row.innerHTML = `<span>${esc(item.issuer || item.id)}<small class="muted"> · 已处理</small></span>`;
               await refreshSync();
             } catch (error) {
               toast(String(error.message || error), 'error');
