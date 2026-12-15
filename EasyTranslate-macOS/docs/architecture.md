@@ -1,7 +1,6 @@
 # EasyTranslate macOS（Rust + Tauri）架构
 
 > 状态：Phase 0–5 完成；JSON 工作台（查询/校验/对比/转换/表格/jq/JSONPath）已接入 Rust。原生钉图交互补齐、ScreenCaptureKit 默认化列为延期项（见 `performance.md`、`native-pin-notes.md`）。
-> 旧版 Electron 实现归档在 `../EasyTranslate-macOS-electron/`，冻结于 v3.0.1。
 
 ## 1. 分层
 

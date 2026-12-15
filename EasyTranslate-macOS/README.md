@@ -1,7 +1,6 @@
 # EasyTranslate · macOS（Rust + Tauri）
 
 > 开发中：Phase 0–4 完成（含工作台 JSON 面板）；Phase 5 性能接近目标；原生钉图交互补齐、ScreenCaptureKit 默认化延期；发布链路进行中。
-> 旧版 Electron 实现已归档到 [`../EasyTranslate-macOS-electron/`](../EasyTranslate-macOS-electron)（v3.0.1）。
 
 用 Rust + Tauri 2 重写 macOS 菜单栏工具箱，目标是更低的常驻内存、更快的唤起与截图，以及把翻译、JSON、编码、密码、TOTP、截图标注全部下沉到 Rust。
 

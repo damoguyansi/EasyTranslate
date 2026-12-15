@@ -49,8 +49,6 @@ npm run dev                                                 # 开发模式（Vit
 npm test && npm run test:rust                               # 契约测试 + Rust 测试
 APPLE_SIGNING_IDENTITY=<证书 SHA-1> npx tauri build --target universal-apple-darwin  # 签名 dmg
 
-# 旧版 Electron 应用（v3.0.1，已归档）
-cd EasyTranslate-macOS-electron && npm install && npm run dist
 ```
 
 ### Logo / 品牌素材
@@ -103,8 +101,6 @@ npm run dev                                                 # dev mode (Vite + T
 npm test && npm run test:rust                               # contract + Rust tests
 APPLE_SIGNING_IDENTITY=<cert-sha1> npx tauri build --target universal-apple-darwin  # signed dmg
 
-# Archived Electron app (v3.0.1)
-cd EasyTranslate-macOS-electron && npm install && npm run dist
 ```
 
 ### Logo / brand assets

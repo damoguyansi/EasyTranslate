@@ -6,7 +6,6 @@
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | push/PR 到 main、手动 | fmt、clippy、Rust 测试、前端构建、契约测试、cargo deny、dmg 体积门禁脚本自检、arm64 构建 |
 | `.github/workflows/release-macos.yml` | 推送 `tauri-v*` tag、手动 | 测试、导入签名证书、universal dmg、产物校验、体积检查、上传/Release |
-| `.github/workflows/release-macos-electron.yml` | 仅手动 | 归档 Electron v3 构建（冻结） |
 
 ## 2. 签名 secrets
 

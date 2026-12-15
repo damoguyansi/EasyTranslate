@@ -41,7 +41,7 @@
 ## 4. 回滚
 
 1. 退出 v4。
-2. 安装 v3.0.1 dmg（`EasyTranslate-macOS-electron/` 仍保留源码）。
+2. 安装 v3.0.1 dmg（旧源码已移除，安装包见 GitHub Releases）。
 3. v3 读取原 `easytranslate-v3.json`；v4 的 `store.json` 不会被 v3 修改。
 4. 如 v4 已写入新数据，回滚不会自动反向迁移；需要人工比对。
 
