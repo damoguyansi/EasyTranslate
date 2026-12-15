@@ -240,6 +240,33 @@ pub fn detect_conflicts(local: &[TotpAccount], remote: &[TotpAccount]) -> Vec<St
     conflicts
 }
 
+/// 前端字段可能扁平或嵌套，统一成 RemoteKind 期望的结构。
+fn normalize_provider(provider: &Value) -> Result<Value, String> {
+    let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
+    let nested = |key: &str, field: &str| {
+        provider
+            .get(key)
+            .and_then(|value| value.get(field))
+            .or_else(|| provider.get(field))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    match kind {
+        "icloud" => Ok(json!({ "kind": "icloud" })),
+        "webdav" => Ok(json!({
+            "kind": "webdav",
+            "webdav": {
+                "url": nested("webdav", "url"),
+                "username": nested("webdav", "username"),
+            },
+            "password": provider.get("password").and_then(Value::as_str).unwrap_or(""),
+        })),
+        _ => Err("请选择同步服务".to_string()),
+    }
+}
+
 fn webdav_password() -> Option<String> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, WEBDAV_PASSWORD_ACCOUNT).ok()?;
     entry.get_password().ok()
@@ -941,19 +968,14 @@ fn sync_resolve_impl(state: &AppState, id: String, choice: String) -> CmdResult<
 
 /// 合并预览：不写任何数据，返回云端/本机账号数与潜在冲突。
 fn sync_preview_impl(state: &AppState, provider: Value, passphrase: String) -> CmdResult<Value> {
-    let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
-    if !matches!(kind, "icloud" | "webdav") {
-        return Err("请选择同步服务".to_string());
-    }
-    let password = provider
+    let mut config = normalize_provider(&provider)?;
+    let password = config
         .get("password")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .or_else(webdav_password);
-    let mut config = provider.clone();
     config["enabled"] = json!(true);
-    config["kind"] = json!(kind);
     let remote = RemoteKind::from_config(&config, password)?;
     let entries = remote.read_all()?;
     if entries.is_empty() {
@@ -1069,16 +1091,14 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
 #[tauri::command]
 pub async fn sync_test(provider: Value) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
-        let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
-        let password = provider
+        let mut config = normalize_provider(&provider)?;
+        let password = config
             .get("password")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .or_else(webdav_password);
-        let mut config = provider.clone();
         config["enabled"] = json!(true);
-        config["kind"] = json!(kind);
         let remote = RemoteKind::from_config(&config, password)?;
         let message = remote.test()?;
         Ok(json!({ "ok": true, "label": remote.label(), "message": message }))
@@ -1097,6 +1117,7 @@ fn sync_enable_impl(
     if passphrase.trim().len() < 8 {
         return Err("同步口令至少 8 位".to_string());
     }
+    let provider = normalize_provider(&provider)?;
     let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
     if !matches!(kind, "icloud" | "webdav") {
         return Err("请选择同步服务".to_string());
@@ -1181,10 +1202,7 @@ fn sync_enable_impl(
             "remember": remember,
         });
         if kind == "webdav" {
-            sync["webdav"] = json!({
-                "url": provider.get("url").and_then(Value::as_str).unwrap_or(""),
-                "username": provider.get("username").and_then(Value::as_str).unwrap_or(""),
-            });
+            sync["webdav"] = provider.get("webdav").cloned().unwrap_or(Value::Null);
         }
         store.update_settings(&json!({ "sync": sync }));
         store.flush();

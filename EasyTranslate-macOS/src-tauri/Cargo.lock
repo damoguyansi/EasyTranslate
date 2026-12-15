@@ -1366,6 +1366,7 @@ name = "et-macos"
 version = "4.0.0"
 dependencies = [
  "apple-cf",
+ "block2",
  "core-foundation 0.10.1",
  "core-graphics",
  "core-text",

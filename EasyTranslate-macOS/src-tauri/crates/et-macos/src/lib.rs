@@ -6,6 +6,7 @@
 //! - `screen` / `windows` / `panel` / `pin`：Phase 3 接入
 
 pub mod annotate;
+pub mod icloud;
 pub mod ocr;
 pub mod overlay;
 pub mod pasteboard;

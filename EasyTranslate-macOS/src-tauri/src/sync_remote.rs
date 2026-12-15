@@ -138,7 +138,7 @@ impl RemoteKind {
 
     pub fn read(&self) -> RemoteRead {
         match self {
-            Self::ICloud { path } => read_file(path),
+            Self::ICloud { path } => icloud_read(path),
             Self::Folder { dir } => read_file(&dir.join(SYNC_FILE)),
             Self::WebDav {
                 url,
@@ -167,7 +167,7 @@ impl RemoteKind {
 
     pub fn write(&self, data: &[u8], if_match: Option<&str>) -> Result<Option<String>, String> {
         match self {
-            Self::ICloud { path } => write_file(path, data, if_match),
+            Self::ICloud { path } => icloud_write(path, data, if_match),
             Self::Folder { dir } => {
                 std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录：{e}"))?;
                 write_file(&dir.join(SYNC_FILE), data, if_match)
@@ -244,6 +244,49 @@ fn read_entries(main: &Path) -> Vec<RemoteEntry> {
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries
+}
+
+fn content_etag(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("\"{:x}\"", hasher.finish())
+}
+
+fn icloud_read(path: &Path) -> RemoteRead {
+    if path.starts_with(icloud_root()) {
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("读取 iCloud 文件失败：{error}")),
+            Ok(_) => {}
+        }
+        return match et_macos::icloud::coordinated_read(&path.display().to_string()) {
+            Ok(bytes) => {
+                let etag = Some(content_etag(&bytes));
+                Ok(Some((bytes, etag)))
+            }
+            Err(_) => read_file(path),
+        };
+    }
+    read_file(path)
+}
+
+fn icloud_write(
+    path: &Path,
+    data: &[u8],
+    if_match: Option<&str>,
+) -> Result<Option<String>, String> {
+    if path.starts_with(icloud_root()) {
+        if let Some(expected) = if_match {
+            let current = icloud_read(path)?.and_then(|(_, etag)| etag);
+            if current.as_deref() != Some(expected) {
+                return Err(ERR_CONFLICT.to_string());
+            }
+        }
+        et_macos::icloud::coordinated_write(&path.display().to_string(), data)?;
+        return Ok(Some(content_etag(data)));
+    }
+    write_file(path, data, if_match)
 }
 
 fn read_file(path: &Path) -> RemoteRead {
