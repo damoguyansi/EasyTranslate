@@ -259,6 +259,16 @@ export function initSettings() {
         }
         const remember = !!body.querySelector('[data-remember]')?.checked;
         try {
+          const preview = await api
+            .invoke('sync_preview', { provider, passphrase })
+            .catch(() => null);
+          if (preview?.hasRemote && preview.remoteAccounts > 0) {
+            const ok = await confirmDialog(
+              '合并云端数据？',
+              `云端 ${preview.remoteAccounts} 个账号，本机 ${preview.localAccounts} 个；将新增 ${preview.added} 个，冲突 ${preview.conflicts} 个（启用后可选择保留哪版）。`
+            );
+            if (!ok) return false;
+          }
           const result = await api.invoke('sync_enable', { provider, passphrase, remember });
           toast(`同步已启用：${result.label}`);
           await refreshSync();

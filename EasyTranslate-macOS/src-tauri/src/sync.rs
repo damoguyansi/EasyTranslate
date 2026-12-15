@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::auth::KEYRING_SERVICE;
 use crate::state::AppState;
-use crate::sync_remote::{is_conflict, RemoteKind, WEBDAV_PASSWORD_ACCOUNT};
+use crate::sync_remote::{is_conflict, RemoteKind, SYNC_FILE, WEBDAV_PASSWORD_ACCOUNT};
 use tauri::{Emitter, Manager};
 
 const KEYCHAIN_ACCOUNT: &str = "sync-kek";
@@ -299,7 +299,7 @@ fn remote_write_payload(
     if_match: Option<&str>,
 ) -> Result<Option<String>, String> {
     let encrypted = encrypt_payload(key, payload, params)?;
-    let bytes = serde_json::to_vec_pretty(&encrypted).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&encrypted).map_err(|e| e.to_string())?;
     remote.write(&bytes, if_match)
 }
 
@@ -562,6 +562,123 @@ pub fn sync_now(state: &AppState) -> CmdResult<Value> {
     }
 }
 
+fn retryable_sync_error(error: &str) -> bool {
+    const RETRY: [&str; 6] = [
+        "连接失败",
+        "上传失败",
+        "读取失败",
+        "请求过于频繁",
+        "timed out",
+        "timeout",
+    ];
+    RETRY.iter().any(|keyword| error.contains(keyword))
+}
+
+fn decrypt_remote_entries(
+    remote: &RemoteKind,
+    key: &[u8],
+) -> Result<Vec<(SyncPayload, Option<String>, String)>, String> {
+    let mut out = Vec::new();
+    for entry in remote.read_all()? {
+        let raw: Value = serde_json::from_slice(&entry.bytes)
+            .map_err(|e| format!("同步文件 {} 格式无效：{e}", entry.name))?;
+        let payload = decrypt_payload(key, &raw)?;
+        out.push((payload, entry.etag, entry.name));
+    }
+    Ok(out)
+}
+
+fn payload_equivalent(left: &SyncPayload, right: &SyncPayload) -> bool {
+    let accounts_equal =
+        serde_json::to_value(&left.accounts).ok() == serde_json::to_value(&right.accounts).ok();
+    accounts_equal && left.tombstones == right.tombstones
+}
+
+fn sync_once(
+    state: &AppState,
+    key: &[u8],
+    remote: &RemoteKind,
+    params: &KdfParams,
+    last_sync: i64,
+) -> CmdResult<Value> {
+    let (local, tombstones) = load_local(state)?;
+    let entries = decrypt_remote_entries(remote, key)?;
+    let mut merged = local.clone();
+    let mut merged_tombstones = tombstones.clone();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut pending: Vec<Value> = Vec::new();
+    let mut etag: Option<String> = None;
+    let mut main_payload: Option<SyncPayload> = None;
+    let mut remote_count = 0;
+
+    for (remote_payload, entry_etag, name) in entries {
+        remote_count += remote_payload.accounts.len();
+        conflicts.extend(detect_conflicts(
+            &local,
+            &remote_payload.accounts,
+            last_sync,
+        ));
+        pending.extend(conflict_details(
+            &local,
+            &remote_payload.accounts,
+            &detect_conflicts(&local, &remote_payload.accounts, last_sync),
+        ));
+        let (next, next_tombstones) = merge(&merged, &merged_tombstones, &remote_payload);
+        merged = next;
+        merged_tombstones = next_tombstones;
+        if name == SYNC_FILE {
+            etag = entry_etag;
+            main_payload = Some(remote_payload.clone());
+        }
+    }
+    conflicts.sort();
+    conflicts.dedup();
+    pending.sort_by(|a, b| {
+        a.get("id")
+            .and_then(Value::as_str)
+            .cmp(&b.get("id").and_then(Value::as_str))
+    });
+    pending.dedup_by(|a, b| {
+        a.get("id").and_then(Value::as_str) == b.get("id").and_then(Value::as_str)
+    });
+
+    // 冲突账号先保留本机版本，等用户选择后再写入云端
+    for id in &conflicts {
+        if let Some(local_account) = local.iter().find(|item| &item.id == id) {
+            for slot in merged.iter_mut() {
+                if &slot.id == id {
+                    *slot = local_account.clone();
+                }
+            }
+        }
+    }
+    save_local(state, &merged, &merged_tombstones)?;
+    if let Ok(mut store) = state.store.lock() {
+        store.update_settings(&json!({
+            "sync": {
+                "lastConflicts": conflicts,
+                "pendingConflicts": pending
+            }
+        }));
+        store.flush();
+    }
+    let payload = current_payload(state, &merged, &merged_tombstones);
+    let unchanged = main_payload
+        .as_ref()
+        .map(|main| payload_equivalent(main, &payload))
+        .unwrap_or(false);
+    if !unchanged || etag.is_none() {
+        remote_write_payload(remote, key, &payload, params, etag.as_deref())?;
+    }
+    Ok(json!({
+        "accounts": merged.len(),
+        "updatedAt": payload.updated_at,
+        "conflicts": conflicts.len(),
+        "remoteAccounts": remote_count,
+        "skippedUpload": unchanged
+    }))
+}
+
 fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
     let key = state
         .sync
@@ -575,58 +692,54 @@ fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
         KdfParams::from_config(&config).ok_or_else(|| "同步配置损坏（缺少 salt）".to_string())?;
     let last_sync = config.get("lastSync").and_then(Value::as_i64).unwrap_or(0);
 
-    for _attempt in 0..3 {
-        let (local, tombstones) = load_local(state)?;
-        let remote_file = remote_read_payload(&remote, &key)?;
-        let (mut merged, merged_tombstones, conflicts, pending, etag) = match remote_file {
-            Some((remote_payload, etag)) => {
-                let conflicts = detect_conflicts(&local, &remote_payload.accounts, last_sync);
-                let pending = conflict_details(&local, &remote_payload.accounts, &conflicts);
-                let (merged, merged_tombstones) = merge(&local, &tombstones, &remote_payload);
-                (merged, merged_tombstones, conflicts, pending, etag)
+    let mut delay = std::time::Duration::from_millis(300);
+    for attempt in 0..3 {
+        match sync_once(state, &key, &remote, &params, last_sync) {
+            Ok(result) => return Ok(result),
+            Err(error) if is_conflict(&error) && attempt < 2 => continue,
+            Err(error) if retryable_sync_error(&error) && attempt < 2 => {
+                std::thread::sleep(delay);
+                delay *= 2;
+                continue;
             }
-            None => (
-                local.clone(),
-                tombstones.clone(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            ),
-        };
-        // 冲突账号先保留本机版本，等用户选择后再写入云端
-        for id in &conflicts {
-            if let Some(local_account) = local.iter().find(|item| &item.id == id) {
-                for slot in merged.iter_mut() {
-                    if &slot.id == id {
-                        *slot = local_account.clone();
-                    }
-                }
-            }
-        }
-        save_local(state, &merged, &merged_tombstones)?;
-        if let Ok(mut store) = state.store.lock() {
-            store.update_settings(&json!({
-                "sync": {
-                    "lastConflicts": conflicts,
-                    "pendingConflicts": pending
-                }
-            }));
-            store.flush();
-        }
-        let payload = current_payload(state, &merged, &merged_tombstones);
-        match remote_write_payload(&remote, &key, &payload, &params, etag.as_deref()) {
-            Ok(_) => {
-                return Ok(json!({
-                    "accounts": merged.len(),
-                    "updatedAt": payload.updated_at,
-                    "conflicts": conflicts.len()
-                }));
-            }
-            Err(error) if is_conflict(&error) => continue,
             Err(error) => return Err(error),
         }
     }
     Err("同步冲突（远端同时被修改），请重试".to_string())
+}
+
+/// 每 120 秒后台拉取一次（已启用且已解锁时）。
+pub fn spawn_periodic(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        let Some(state) = app.try_state::<AppState>() else {
+            continue;
+        };
+        let enabled = state
+            .store
+            .lock()
+            .ok()
+            .map(|store| store.setting("sync"))
+            .and_then(|config| config.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(false);
+        let unlocked = state
+            .sync
+            .kek
+            .lock()
+            .map(|kek| kek.is_some())
+            .unwrap_or(false);
+        if !enabled || !unlocked {
+            continue;
+        }
+        match sync_now(&state) {
+            Ok(_) => {
+                let _ = app.emit("sync:changed", json!({}));
+            }
+            Err(error) => {
+                let _ = app.emit("sync:error", json!({ "message": error }));
+            }
+        }
+    });
 }
 
 pub fn spawn_push(app: tauri::AppHandle) {
@@ -755,6 +868,84 @@ pub async fn sync_resolve(
     choice: String,
 ) -> CmdResult<Value> {
     resolve_conflict(&state, &id, &choice)
+}
+
+/// 合并预览：不写任何数据，返回云端/本机账号数与潜在冲突。
+#[tauri::command]
+pub async fn sync_preview(
+    state: tauri::State<'_, AppState>,
+    provider: Value,
+    passphrase: String,
+) -> CmdResult<Value> {
+    let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "icloud" | "webdav") {
+        return Err("请选择同步服务".to_string());
+    }
+    let password = provider
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(webdav_password);
+    let mut config = provider.clone();
+    config["enabled"] = json!(true);
+    config["kind"] = json!(kind);
+    let remote = RemoteKind::from_config(&config, password)?;
+    let entries = remote.read_all()?;
+    if entries.is_empty() {
+        let (local, _) = load_local(&state)?;
+        return Ok(json!({
+            "hasRemote": false,
+            "remoteAccounts": 0,
+            "localAccounts": local.len(),
+            "added": 0,
+            "localOnly": local.len(),
+            "conflicts": 0
+        }));
+    }
+    let local = load_local(&state)?.0;
+    let mut remote_accounts = Vec::new();
+    for entry in entries {
+        let raw: Value = serde_json::from_slice(&entry.bytes)
+            .map_err(|e| format!("同步文件 {} 格式无效：{e}", entry.name))?;
+        let params = KdfParams::from_remote(&raw).ok_or_else(|| {
+            "云端文件来自旧版本且缺少 salt；请先在原电脑升级并重新同步".to_string()
+        })?;
+        let key = params.derive(&passphrase)?;
+        let payload = decrypt_payload(&key, &raw)?;
+        remote_accounts.extend(payload.accounts);
+    }
+    let local_ids: std::collections::HashSet<&str> =
+        local.iter().map(|item| item.id.as_str()).collect();
+    let remote_ids: std::collections::HashSet<&str> = remote_accounts
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    let added = remote_ids.difference(&local_ids).count();
+    let local_only = local_ids.difference(&remote_ids).count();
+    let mut conflicts = 0;
+    for local_account in &local {
+        if let Some(remote_account) = remote_accounts
+            .iter()
+            .find(|item| item.id == local_account.id)
+        {
+            if local_account.secret != remote_account.secret
+                || local_account.issuer != remote_account.issuer
+                || local_account.account != remote_account.account
+                || local_account.remark != remote_account.remark
+            {
+                conflicts += 1;
+            }
+        }
+    }
+    Ok(json!({
+        "hasRemote": true,
+        "remoteAccounts": remote_accounts.len(),
+        "localAccounts": local.len(),
+        "added": added,
+        "localOnly": local_only,
+        "conflicts": conflicts
+    }))
 }
 
 #[tauri::command]
@@ -1212,6 +1403,58 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap_or("")
             .is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merges_icloud_conflict_copies() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-copies-{stamp}"));
+        let sync_dir = root.join("cloud");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let params = test_params();
+        let key = params.derive("pass phrase").unwrap();
+
+        let mut state = AppState::new(root.join("store"));
+        state.vault = crate::auth::Vault::with_test_key(vec![4u8; 32]);
+        save_local(&state, &[], &BTreeMap::new()).unwrap();
+        let payload_a = SyncPayload {
+            v: 1,
+            updated_at: 1,
+            accounts: vec![account("a", 10, "AAA")],
+            tombstones: BTreeMap::new(),
+        };
+        remote_write_payload(&folder(&sync_dir), &key, &payload_a, &params, None).unwrap();
+        let payload_b = SyncPayload {
+            v: 1,
+            updated_at: 2,
+            accounts: vec![account("b", 20, "BBB")],
+            tombstones: BTreeMap::new(),
+        };
+        let encrypted = encrypt_payload(&key, &payload_b, &params).unwrap();
+        std::fs::write(
+            sync_dir.join("auth.sync 2"),
+            serde_json::to_vec(&encrypted).unwrap(),
+        )
+        .unwrap();
+        state.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "kind": "folder",
+                "dir": sync_dir.display().to_string(),
+                "salt": B64.encode(&params.salt),
+                "m": params.m,
+                "t": params.t,
+                "p": params.p
+            }
+        }));
+        *state.sync.kek.lock().unwrap() = Some(key);
+        sync_now(&state).unwrap();
+        let (local, _) = load_local(&state).unwrap();
+        assert_eq!(local.len(), 2, "冲突副本中的账号应被合并");
         let _ = std::fs::remove_dir_all(&root);
     }
 

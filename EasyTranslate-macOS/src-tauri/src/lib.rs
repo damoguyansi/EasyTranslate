@@ -228,6 +228,8 @@ pub fn run() {
                 });
             }
 
+            sync::spawn_periodic(app.handle().clone());
+
             // 开发自检：ET_HOME_AUTOTEST=1 在真实 WebView 中验证首页编辑与持久化
             if std::env::var_os("ET_HOME_AUTOTEST").is_some() {
                 let handle = app.handle().clone();
@@ -332,6 +334,7 @@ pub fn run() {
             sync::sync_status,
             sync::sync_enable,
             sync::sync_test,
+            sync::sync_preview,
             sync::sync_disable,
             sync::sync_unlock,
             sync::sync_restore,

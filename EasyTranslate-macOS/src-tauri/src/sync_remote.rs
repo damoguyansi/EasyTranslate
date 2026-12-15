@@ -12,6 +12,13 @@ const WEBDAV_DIR: &str = "EasyTranslate";
 /// 远端读取结果：文件字节 + ETag（无文件时为 None）。
 pub type RemoteRead = Result<Option<(Vec<u8>, Option<String>)>, String>;
 
+#[derive(Debug, Clone)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub etag: Option<String>,
+}
+
 pub fn is_conflict(error: &str) -> bool {
     error == ERR_CONFLICT
 }
@@ -29,6 +36,13 @@ pub enum RemoteKind {
     Folder {
         dir: PathBuf,
     },
+}
+
+fn now_millis() -> i128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i128)
+        .unwrap_or(0)
 }
 
 fn home_dir() -> PathBuf {
@@ -134,6 +148,23 @@ impl RemoteKind {
         }
     }
 
+    /// 读取主文件及 iCloud 冲突副本（如 `auth.sync 2`）。
+    pub fn read_all(&self) -> Result<Vec<RemoteEntry>, String> {
+        match self {
+            Self::ICloud { path } => Ok(read_entries(path)),
+            Self::Folder { dir } => Ok(read_entries(&dir.join(SYNC_FILE))),
+            Self::WebDav { .. } => Ok(self
+                .read()?
+                .map(|(bytes, etag)| RemoteEntry {
+                    name: SYNC_FILE.to_string(),
+                    bytes,
+                    etag,
+                })
+                .into_iter()
+                .collect()),
+        }
+    }
+
     pub fn write(&self, data: &[u8], if_match: Option<&str>) -> Result<Option<String>, String> {
         match self {
             Self::ICloud { path } => write_file(path, data, if_match),
@@ -155,7 +186,11 @@ impl RemoteKind {
                 let parent = path.parent().ok_or_else(|| "iCloud 路径无效".to_string())?;
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("无法写入 iCloud Drive：{e}"))?;
-                Ok(format!("iCloud Drive 可用：{}", path.display()))
+                let probe = parent.join(".et-probe");
+                std::fs::write(&probe, b"easytranslate")
+                    .map_err(|e| format!("iCloud 不可写：{e}"))?;
+                let _ = std::fs::remove_file(&probe);
+                Ok(format!("iCloud Drive 可用（读写正常）：{}", path.display()))
             }
             Self::Folder { dir } => {
                 std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录：{e}"))?;
@@ -167,10 +202,48 @@ impl RemoteKind {
                 password,
             } => {
                 webdav_read(url, username, password)?;
-                Ok(format!("WebDAV 连接成功：{url}"))
+                let probe = format!(".et-probe-{}", now_millis());
+                webdav_put(
+                    url,
+                    username,
+                    password,
+                    &probe,
+                    b"easytranslate",
+                    None,
+                    true,
+                )
+                .map_err(|error| format!("WebDAV 可读但不可写：{error}"))?;
+                let cleanup = webdav_delete(url, username, password, &probe);
+                match cleanup {
+                    Ok(()) => Ok(format!("WebDAV 连接成功（读写正常）：{url}")),
+                    Err(_) => Ok(format!("WebDAV 可写，但测试文件删除失败（可忽略）：{url}")),
+                }
             }
         }
     }
+}
+
+fn read_entries(main: &Path) -> Vec<RemoteEntry> {
+    let Some(parent) = main.parent() else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    let Ok(list) = std::fs::read_dir(parent) else {
+        return entries;
+    };
+    for item in list.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        let is_main = name == SYNC_FILE;
+        let is_copy = name.starts_with("auth.sync ");
+        if !(is_main || is_copy) || name.ends_with(".tmp") {
+            continue;
+        }
+        if let Ok(Some((bytes, etag))) = read_file(&item.path()) {
+            entries.push(RemoteEntry { name, bytes, etag });
+        }
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
 }
 
 fn read_file(path: &Path) -> RemoteRead {
@@ -236,6 +309,7 @@ fn webdav_read(base: &str, username: &str, password: &str) -> RemoteRead {
                 .headers()
                 .get(reqwest::header::ETAG)
                 .and_then(|value| value.to_str().ok())
+                .filter(|value| !value.trim_start().starts_with("W/"))
                 .map(str::to_string);
             let bytes = response.bytes().map_err(|e| e.to_string())?.to_vec();
             Ok(Some((bytes, etag)))
@@ -251,11 +325,12 @@ fn webdav_put(
     base: &str,
     username: &str,
     password: &str,
+    file: &str,
     data: &[u8],
     if_match: Option<&str>,
     create_collection: bool,
 ) -> Result<Option<String>, String> {
-    let url = webdav_url(base, username, password, SYNC_FILE)?;
+    let url = webdav_url(base, username, password, file)?;
     let mut request = dav_client()?
         .put(&url)
         .basic_auth(username, Some(password))
@@ -272,6 +347,7 @@ fn webdav_put(
             .headers()
             .get(reqwest::header::ETAG)
             .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.trim_start().starts_with("W/"))
             .map(str::to_string)),
         409 if create_collection => {
             let collection = format!("{}/{WEBDAV_DIR}/", base.trim_end_matches('/'));
@@ -279,7 +355,7 @@ fn webdav_put(
                 .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &collection)
                 .basic_auth(username, Some(password))
                 .send();
-            webdav_put(base, username, password, data, if_match, false)
+            webdav_put(base, username, password, file, data, if_match, false)
         }
         412 => Err(ERR_CONFLICT.to_string()),
         401 | 403 => Err("WebDAV 认证失败，请检查账号/应用密码".to_string()),
@@ -295,7 +371,21 @@ fn webdav_write(
     data: &[u8],
     if_match: Option<&str>,
 ) -> Result<Option<String>, String> {
-    webdav_put(base, username, password, data, if_match, true)
+    webdav_put(base, username, password, SYNC_FILE, data, if_match, true)
+}
+
+fn webdav_delete(base: &str, username: &str, password: &str, file: &str) -> Result<(), String> {
+    let url = webdav_url(base, username, password, file)?;
+    let response = dav_client()?
+        .delete(&url)
+        .basic_auth(username, Some(password))
+        .send()
+        .map_err(|e| format!("WebDAV 删除失败：{e}"))?;
+    match response.status().as_u16() {
+        200 | 204 | 404 => Ok(()),
+        401 | 403 => Err("WebDAV 无删除权限".to_string()),
+        status => Err(format!("WebDAV 删除失败：HTTP {status}")),
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +473,7 @@ mod tests {
                         }
                     }
                     "MKCOL" => ("201 Created", Vec::new()),
+                    "DELETE" => ("204 No Content", Vec::new()),
                     _ => ("405 Method Not Allowed", Vec::new()),
                 };
                 let response = format!(
@@ -406,6 +497,7 @@ mod tests {
         let path = dir.join("EasyTranslate/auth.sync");
         let remote = RemoteKind::ICloud { path: path.clone() };
         assert!(remote.read().unwrap().is_none());
+        assert!(remote.test().unwrap().contains("读写正常"));
         let etag = remote.write(b"hello", None).unwrap();
         assert!(etag.is_some());
         let (bytes, _) = remote.read().unwrap().unwrap();
@@ -434,6 +526,8 @@ mod tests {
         let stale = remote.write(b"second", Some("\"v0\"")).unwrap_err();
         assert_eq!(stale, ERR_CONFLICT);
         assert!(remote.write(b"second", got.as_deref()).is_ok());
+        let message = remote.test().unwrap();
+        assert!(message.contains("读写正常"));
     }
 
     #[test]

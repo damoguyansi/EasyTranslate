@@ -129,6 +129,10 @@ test('Auth 加密同步后端与设置入口', () => {
   assert.ok(read('src/popup/settings.js').includes('data-kind'), '缺少服务选择');
   assert.ok(read('src/popup/settings.js').includes('iCloud Drive'), '缺少 iCloud 选项');
   assert.ok(read('src-tauri/src/sync.rs').includes('sync_test'), '缺少 sync_test 命令');
+  assert.ok(read('src-tauri/src/sync.rs').includes('sync_preview'), '缺少合并预览命令');
+  assert.ok(read('src-tauri/src/sync.rs').includes('read_all'), '缺少冲突副本读取');
+  assert.ok(read('src/popup/settings.js').includes('sync_preview'), '启用前缺少合并预览');
+  assert.ok(read('src-tauri/src/sync_remote.rs').includes('et-probe'), 'WebDAV 缺少写探针');
   assert.ok(read('src-tauri/src/sync_remote.rs').includes('RemoteKind::WebDav'), '缺少 WebDAV 实现');
   assert.ok(read('src-tauri/src/sync_remote.rs').includes('ICloud'), '缺少 iCloud 实现');
 });
