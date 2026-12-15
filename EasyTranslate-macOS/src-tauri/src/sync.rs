@@ -1535,6 +1535,31 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_flat_and_nested_providers() {
+        let flat = normalize_provider(&json!({
+            "kind": "webdav",
+            "url": "https://dav.example.com/dav",
+            "username": "user",
+            "password": "pass"
+        }))
+        .unwrap();
+        assert_eq!(flat["webdav"]["url"], "https://dav.example.com/dav");
+        assert_eq!(flat["webdav"]["username"], "user");
+        let nested = normalize_provider(&json!({
+            "kind": "webdav",
+            "webdav": { "url": "https://dav2.example.com", "username": "u2" },
+            "password": "p2"
+        }))
+        .unwrap();
+        assert_eq!(nested["webdav"]["url"], "https://dav2.example.com");
+        assert_eq!(
+            normalize_provider(&json!({ "kind": "icloud" })).unwrap()["kind"],
+            "icloud"
+        );
+        assert!(normalize_provider(&json!({ "kind": "s3" })).is_err());
+    }
+
+    #[test]
     fn kdf_params_travel_with_ciphertext() {
         let params = test_params();
         let key = params.derive("pass phrase").unwrap();
