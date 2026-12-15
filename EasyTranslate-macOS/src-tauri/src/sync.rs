@@ -748,9 +748,7 @@ fn sync_once(
         }
     }
     save_local(state, &merged, &merged_tombstones)?;
-    let sealed = state
-        .vault
-        .seal(json!(pending).to_string().as_bytes())?;
+    let sealed = state.vault.seal(json!(pending).to_string().as_bytes())?;
     if let Ok(mut store) = state.store.lock() {
         store.update_settings(&json!({
             "sync": {
