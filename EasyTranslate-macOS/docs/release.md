@@ -48,13 +48,13 @@ APPLE_SIGNING_IDENTITY=796A034A1780D2719D7D711DEF36F7964A8C7368 \
 ## 5. Tag 与发布
 
 ```bash
-git tag tauri-v4.0.0-beta.1
-git push origin tauri-v4.0.0-beta.1
+git tag tauri-v4.0.1
+git push origin tauri-v4.0.1
 ```
 
-推送后 `release-macos.yml` 会构建并发布 prerelease。
+推送后 `release-macos.yml` 会构建 universal dmg 并发布 Release（Release 说明取自 `.github/release-notes/<tag>.md`）。
 
-**当前状态**：`tauri-v4.0.0-beta.1` 尚未创建/推送。原因：本次任务同时要求“不要提交、不要推送”，与“创建并推送 tag”冲突；且未提交时打 tag 会指向旧代码。需在确认提交后执行上述命令。
+**当前状态**：`tauri-v4.0.1` 为 Auth 同步安全修复版本，版本号已升至 4.0.1，说明文件为 `.github/release-notes/tauri-v4.0.1.md`。
 
 ## 6. 延期项（不阻塞 beta，但不能写成完成）
 

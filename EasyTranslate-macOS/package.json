@@ -1,6 +1,6 @@
 {
   "name": "easytranslate-macos-tauri",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "EasyTranslate macOS 菜单栏工具箱（Rust + Tauri）：翻译 · JSON · 编码 · 密码 · 验证码 · 截图",
   "type": "module",
   "private": true,

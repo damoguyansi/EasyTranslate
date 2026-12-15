@@ -103,7 +103,10 @@ test('版本号三处一致', () => {
   const conf = JSON.parse(read('src-tauri/tauri.conf.json'));
   const cargo = read('src-tauri/Cargo.toml');
   assert.equal(pkg.version, conf.version);
-  assert.match(cargo, /version = "4\.0\.0"/);
+  assert.ok(
+    cargo.includes(`version = "${pkg.version}"`),
+    `Cargo.toml 版本号与 package.json 不一致（期望 ${pkg.version}）`,
+  );
 });
 
 test('Auth 加密同步后端与设置入口', () => {
