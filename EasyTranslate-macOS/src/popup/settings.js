@@ -179,6 +179,7 @@ export function initSettings() {
         : '已启用 · 已锁定';
     $('#syncBadge').textContent = syncInfo.enabled ? (syncInfo.unlocked ? '●' : '🔒') : '';
     $('#syncService').textContent = syncInfo.enabled ? syncInfo.label || '已配置' : '未配置';
+    $('#syncPasswordRow').hidden = !(syncInfo.enabled && syncInfo.kind === 'webdav');
     $('#syncLast').textContent = syncInfo.lastSync
       ? new Date(syncInfo.lastSync).toLocaleString()
       : '—';
@@ -271,6 +272,33 @@ export function initSettings() {
           }
           const result = await api.invoke('sync_enable', { provider, passphrase, remember });
           toast(`同步已启用：${result.label}`);
+          await refreshSync();
+        } catch (error) {
+          toast(String(error.message || error), 'error');
+          return false;
+        }
+        return true;
+      }
+    });
+  });
+
+  $('#syncPassword').addEventListener('click', () => {
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="row"><span class="label">新的应用密码</span><input type="password" class="field" data-pass autocomplete="off" /></label>
+      <p class="hint">用于 WebDAV 认证；会先测试读写再保存到钥匙串</p>`;
+    openDialog({
+      title: '更新 WebDAV 密码',
+      body,
+      okText: '保存',
+      onOk: async () => {
+        const password = body.querySelector('[data-pass]').value;
+        if (!password.trim()) {
+          toast('密码不能为空', 'error');
+          return false;
+        }
+        try {
+          await api.invoke('sync_update_webdav_password', { password });
+          toast('密码已更新');
           await refreshSync();
         } catch (error) {
           toast(String(error.message || error), 'error');

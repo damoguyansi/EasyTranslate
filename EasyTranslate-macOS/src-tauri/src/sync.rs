@@ -222,23 +222,13 @@ pub fn merge(
     (merged, tombstones)
 }
 
-/// 两端在上次同步后都改过同一账号、且内容不同 → 冲突（合并时取时间戳较新者）。
-pub fn detect_conflicts(
-    local: &[TotpAccount],
-    remote: &[TotpAccount],
-    last_sync: i64,
-) -> Vec<String> {
+/// 同一账号在两端内容不同 → 冲突（与时钟无关，避免设备时间偏差漏判）。
+pub fn detect_conflicts(local: &[TotpAccount], remote: &[TotpAccount]) -> Vec<String> {
     let mut conflicts = Vec::new();
     for local_account in local {
-        if account_ts(local_account) <= last_sync {
-            continue;
-        }
         let Some(remote_account) = remote.iter().find(|item| item.id == local_account.id) else {
             continue;
         };
-        if account_ts(remote_account) <= last_sync {
-            continue;
-        }
         let changed = local_account.secret != remote_account.secret
             || local_account.issuer != remote_account.issuer
             || local_account.account != remote_account.account
@@ -376,7 +366,17 @@ fn current_payload(
 /// 把本地改动打时间戳、记录删除墓碑；返回是否有实际变化。
 pub fn prepare_local_change(state: &AppState, accounts: &mut [TotpAccount]) {
     let previous = state.vault.cached_accounts();
-    let now = now_ms();
+    let max_ts = previous
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.updated_at)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    // 时钟回拨时也保证本地时间戳单调递增
+    let now = now_ms().max(max_ts.saturating_add(1));
     let mut tombstones: BTreeMap<String, i64> = state
         .store
         .lock()
@@ -599,7 +599,6 @@ fn sync_once(
     key: &[u8],
     remote: &RemoteKind,
     params: &KdfParams,
-    last_sync: i64,
 ) -> CmdResult<Value> {
     let (local, tombstones) = load_local(state)?;
     let entries = decrypt_remote_entries(remote, key)?;
@@ -613,15 +612,12 @@ fn sync_once(
 
     for (remote_payload, entry_etag, name) in entries {
         remote_count += remote_payload.accounts.len();
-        conflicts.extend(detect_conflicts(
-            &local,
-            &remote_payload.accounts,
-            last_sync,
-        ));
+        let entry_conflicts = detect_conflicts(&local, &remote_payload.accounts);
+        conflicts.extend(entry_conflicts.clone());
         pending.extend(conflict_details(
             &local,
             &remote_payload.accounts,
-            &detect_conflicts(&local, &remote_payload.accounts, last_sync),
+            &entry_conflicts,
         ));
         let (next, next_tombstones) = merge(&merged, &merged_tombstones, &remote_payload);
         merged = next;
@@ -690,11 +686,10 @@ fn sync_now_inner(state: &AppState) -> CmdResult<Value> {
     let (remote, config) = remote_for(state)?;
     let params =
         KdfParams::from_config(&config).ok_or_else(|| "同步配置损坏（缺少 salt）".to_string())?;
-    let last_sync = config.get("lastSync").and_then(Value::as_i64).unwrap_or(0);
 
     let mut delay = std::time::Duration::from_millis(300);
     for attempt in 0..3 {
-        match sync_once(state, &key, &remote, &params, last_sync) {
+        match sync_once(state, &key, &remote, &params) {
             Ok(result) => return Ok(result),
             Err(error) if is_conflict(&error) && attempt < 2 => continue,
             Err(error) if retryable_sync_error(&error) && attempt < 2 => {
@@ -771,6 +766,85 @@ pub fn spawn_push(app: tauri::AppHandle) {
 }
 
 /* ------------------------------ 命令 ------------------------------ */
+async fn block_on_state<T, F>(app: tauri::AppHandle, task: F) -> CmdResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&AppState) -> CmdResult<T> + Send + 'static,
+{
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        task(&state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn sync_run(app: tauri::AppHandle) -> CmdResult<Value> {
+    block_on_state(app, sync_now).await
+}
+
+#[tauri::command]
+pub async fn sync_unlock(app: tauri::AppHandle, passphrase: String) -> CmdResult<Value> {
+    block_on_state(app, move |state| sync_unlock_impl(state, &passphrase)).await
+}
+
+#[tauri::command]
+pub async fn sync_enable(
+    app: tauri::AppHandle,
+    provider: Value,
+    passphrase: String,
+    remember: Option<bool>,
+) -> CmdResult<Value> {
+    block_on_state(app, move |state| {
+        sync_enable_impl(state, provider, passphrase, remember)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_preview(
+    app: tauri::AppHandle,
+    provider: Value,
+    passphrase: String,
+) -> CmdResult<Value> {
+    block_on_state(app, move |state| {
+        sync_preview_impl(state, provider, passphrase)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_update_webdav_password(
+    app: tauri::AppHandle,
+    password: String,
+) -> CmdResult<Value> {
+    block_on_state(app, move |state| {
+        let config = config_of(state)?;
+        if config.get("kind").and_then(Value::as_str) != Some("webdav") {
+            return Err("当前不是 WebDAV 同步".to_string());
+        }
+        if password.trim().is_empty() {
+            return Err("密码不能为空".to_string());
+        }
+        let mut candidate = config.clone();
+        candidate["enabled"] = json!(true);
+        let remote = RemoteKind::from_config(&candidate, Some(password.clone()))?;
+        remote.test()?;
+        remember_webdav_password(&password)?;
+        if config.get("enabled").and_then(Value::as_bool) == Some(true) {
+            let _ = sync_now(state);
+        }
+        Ok(json!({ "ok": true }))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_resolve(app: tauri::AppHandle, id: String, choice: String) -> CmdResult<Value> {
+    block_on_state(app, move |state| sync_resolve_impl(state, id, choice)).await
+}
 
 fn conflict_details(local: &[TotpAccount], remote: &[TotpAccount], ids: &[String]) -> Vec<Value> {
     ids.iter()
@@ -861,22 +935,12 @@ pub fn resolve_conflict(state: &AppState, id: &str, choice: &str) -> CmdResult<V
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn sync_resolve(
-    state: tauri::State<'_, AppState>,
-    id: String,
-    choice: String,
-) -> CmdResult<Value> {
-    resolve_conflict(&state, &id, &choice)
+fn sync_resolve_impl(state: &AppState, id: String, choice: String) -> CmdResult<Value> {
+    resolve_conflict(state, &id, &choice)
 }
 
 /// 合并预览：不写任何数据，返回云端/本机账号数与潜在冲突。
-#[tauri::command]
-pub async fn sync_preview(
-    state: tauri::State<'_, AppState>,
-    provider: Value,
-    passphrase: String,
-) -> CmdResult<Value> {
+fn sync_preview_impl(state: &AppState, provider: Value, passphrase: String) -> CmdResult<Value> {
     let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
     if !matches!(kind, "icloud" | "webdav") {
         return Err("请选择同步服务".to_string());
@@ -893,7 +957,7 @@ pub async fn sync_preview(
     let remote = RemoteKind::from_config(&config, password)?;
     let entries = remote.read_all()?;
     if entries.is_empty() {
-        let (local, _) = load_local(&state)?;
+        let (local, _) = load_local(state)?;
         return Ok(json!({
             "hasRemote": false,
             "remoteAccounts": 0,
@@ -903,7 +967,7 @@ pub async fn sync_preview(
             "conflicts": 0
         }));
     }
-    let local = load_local(&state)?.0;
+    let local = load_local(state)?.0;
     let mut remote_accounts = Vec::new();
     for entry in entries {
         let raw: Value = serde_json::from_slice(&entry.bytes)
@@ -1004,24 +1068,27 @@ pub fn sync_status(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
 
 #[tauri::command]
 pub async fn sync_test(provider: Value) -> CmdResult<Value> {
-    let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
-    let password = provider
-        .get("password")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(webdav_password);
-    let mut config = provider.clone();
-    config["enabled"] = json!(true);
-    config["kind"] = json!(kind);
-    let remote = RemoteKind::from_config(&config, password)?;
-    let message = remote.test()?;
-    Ok(json!({ "ok": true, "label": remote.label(), "message": message }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
+        let password = provider
+            .get("password")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(webdav_password);
+        let mut config = provider.clone();
+        config["enabled"] = json!(true);
+        config["kind"] = json!(kind);
+        let remote = RemoteKind::from_config(&config, password)?;
+        let message = remote.test()?;
+        Ok(json!({ "ok": true, "label": remote.label(), "message": message }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub async fn sync_enable(
-    state: tauri::State<'_, AppState>,
+fn sync_enable_impl(
+    state: &AppState,
     provider: Value,
     passphrase: String,
     remember: Option<bool>,
@@ -1048,7 +1115,7 @@ pub async fn sync_enable(
     remote.test()?;
 
     // KDF 参数随密文存储：新设备可直接从远端取 salt，不再依赖本机配置
-    let existing = config_of(&state)?;
+    let existing = config_of(state)?;
     let remote_raw = remote.read()?;
     let params = match &remote_raw {
         Some((bytes, _)) => {
@@ -1075,7 +1142,7 @@ pub async fn sync_enable(
             );
         }
     }
-    normalize_local_timestamps(&state)?;
+    normalize_local_timestamps(state)?;
 
     // 先写钥匙串，失败则不落配置
     let mut wrote_password = false;
@@ -1139,7 +1206,7 @@ pub async fn sync_enable(
         .lock()
         .map_err(|_| "同步状态不可用".to_string())? = Some(key);
 
-    match sync_now(&state) {
+    match sync_now(state) {
         Ok(result) => Ok(json!({
             "enabled": true,
             "label": label,
@@ -1186,18 +1253,9 @@ pub async fn sync_disable(state: tauri::State<'_, AppState>) -> CmdResult<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn sync_unlock(
-    state: tauri::State<'_, AppState>,
-    passphrase: String,
-) -> CmdResult<Value> {
-    unlock(&state, &passphrase)?;
-    sync_now(&state)
-}
-
-#[tauri::command]
-pub async fn sync_run(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
-    sync_now(&state)
+fn sync_unlock_impl(state: &AppState, passphrase: &str) -> CmdResult<Value> {
+    unlock(state, passphrase)?;
+    sync_now(state)
 }
 
 #[cfg(test)]
@@ -1500,6 +1558,60 @@ mod tests {
     }
 
     #[test]
+    fn two_machines_merge_over_icloud_path() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-icloud-{stamp}"));
+        let cloud = root.join("cloud/EasyTranslate/auth.sync");
+        std::fs::create_dir_all(cloud.parent().unwrap()).unwrap();
+        let params = test_params();
+        let key = params.derive("pass phrase").unwrap();
+
+        let mut device_a = AppState::new(root.join("store-a"));
+        device_a.vault = crate::auth::Vault::with_test_key(vec![1u8; 32]);
+        save_local(&device_a, &[account("a", 100, "AAA")], &BTreeMap::new()).unwrap();
+        device_a.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "kind": "icloud",
+                "icloud": { "path": cloud.display().to_string() },
+                "salt": B64.encode(&params.salt),
+                "m": params.m,
+                "t": params.t,
+                "p": params.p
+            }
+        }));
+        *device_a.sync.kek.lock().unwrap() = Some(key.clone());
+        sync_now(&device_a).unwrap();
+
+        let mut device_b = AppState::new(root.join("store-b"));
+        device_b.vault = crate::auth::Vault::with_test_key(vec![2u8; 32]);
+        save_local(&device_b, &[account("b", 200, "BBB")], &BTreeMap::new()).unwrap();
+        device_b.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "kind": "icloud",
+                "icloud": { "path": cloud.display().to_string() },
+                "salt": B64.encode(&params.salt),
+                "m": params.m,
+                "t": params.t,
+                "p": params.p
+            }
+        }));
+        *device_b.sync.kek.lock().unwrap() = Some(key);
+        sync_now(&device_b).unwrap();
+        let (local, _) = load_local(&device_b).unwrap();
+        assert_eq!(local.len(), 2, "两台机器的账号应合并");
+        let (local_a, _) = load_local(&device_a).unwrap();
+        assert_eq!(local_a.len(), 1);
+        sync_now(&device_a).unwrap();
+        assert_eq!(load_local(&device_a).unwrap().0.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn wrong_passphrase_never_overwrites_remote() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1525,10 +1637,10 @@ mod tests {
     fn detect_conflicts_after_last_sync() {
         let local = vec![account("a", 100, "LOCAL"), account("b", 100, "SAME")];
         let remote = vec![account("a", 120, "REMOTE"), account("b", 120, "SAME")];
-        let conflicts = detect_conflicts(&local, &remote, 50);
+        let conflicts = detect_conflicts(&local, &remote);
         assert_eq!(conflicts, vec!["a".to_string()]);
-        let none = detect_conflicts(&local, &remote, 150);
-        assert!(none.is_empty());
+        let same = vec![account("b", 120, "SAME")];
+        assert!(detect_conflicts(&local, &same).is_empty());
     }
 
     fn conflict_fixture(
