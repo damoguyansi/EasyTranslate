@@ -74,12 +74,12 @@ docs/                架构说明
 | 5 | 性能加固（启动/唤起/RSS 基准） | 🟡 冷启动中位数 158 ms，略高于 150 ms 目标 |
 | 6 | universal 签名构建、CI、beta | 进行中（本地已产出签名 universal dmg；CI 工作流已加） |
 | 7 | 替换旧目录、发布 v4.0.0 | 🟡 目录已切换；`tauri-v4.0.0-beta.1` tag 未创建/推送 |
-| 8 | 微信对齐：窗口阴影 ✅ / 原生覆盖层（选区/7 种标注/工具条/放大镜取色/复制/保存/钉图/OCR，可用 ET_NATIVE_CAPTURE=1 接管截图）✅ / 原生钉图交互补齐（延期）/ 滚动拼接（实验门控，未开放） | 进行中 |
+| 8 | 微信对齐：窗口阴影 ✅ / 原生覆盖层（选区/7 种标注/工具条/放大镜取色/复制/保存/钉图/OCR）✅ / 首页功能可编辑（5 槽位、拖动排序、更多面板）✅ / Auth 端到端加密同步（iCloud Drive / WebDAV）✅ / 原生钉图交互补齐（延期）/ 滚动拼接（实验门控，未开放） | 进行中 |
 
 ## 计划范围变更
 
-- **Auth 端到端加密同步**：计划 §2.3 原定“不做云同步”。仓库后续提交（`5b45c66` 起）加入了 Argon2id + AES-256-GCM 的目录同步（`src-tauri/src/sync.rs`、设置页与 Auth 状态条）。计划内没有该条目，按“实现阶段追加的范围变更”处理；如果它不是你后来追加的需求，按下一节步骤回退。发布说明需单独标注，验收对照表不把它算作原计划完成项。
-- 回退方式：删除 `src-tauri/src/sync.rs`、`lib.rs` 中的 `sync::*` 注册、`state.rs` 的 `sync` 字段、`src-tauri/Cargo.toml` 的 `argon2`/`aes-gcm` 等依赖，以及 `src/popup/index.html`/`settings.js`/`auth.js` 的同步入口。该功能是增量模块，回退不影响翻译/JSON/截图等计划内能力。
+- **Auth 端到端加密同步（追加范围）**：只同步 Auth（TOTP）保险箱，不同步密码保险箱。口令经 Argon2id 派生 KEK，账号库用 AES-256-GCM 加密后写入用户选择的云服务；支持 **iCloud Drive**（应用自管 `iCloud Drive/EasyTranslate/auth.sync`）与 **WebDAV**（坚果云/Nextcloud，凭据存钥匙串）。多设备按账号 `_ts` 合并、删除墓碑、冲突保留双版本手动选择；启用前有合并预览，失败可重试。实现位于 `src-tauri/src/sync.rs`、`sync_remote.rs` 与设置页/Auth 状态条。
+- 明确不做：S3 / 自定义 HTTP 同步协议（按产品决定移除），同步目录选择（改为服务配置）。
 
 ## 文档
 
