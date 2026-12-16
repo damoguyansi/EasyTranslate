@@ -31,6 +31,24 @@ fn read_raw(state: &AppState) -> Result<Option<Value>, String> {
     Ok(store.vault())
 }
 
+/// 旧版账号顺序优先，当前 v3 保险箱里的同 id 账号覆盖其内容；当前独有的账号追加在后。
+fn merge_legacy_accounts(current: &[TotpAccount], legacy: &[TotpAccount]) -> Vec<TotpAccount> {
+    let mut merged: Vec<TotpAccount> = Vec::with_capacity(legacy.len() + current.len());
+    for account in legacy {
+        if !merged.iter().any(|item| item.id == account.id) {
+            merged.push(account.clone());
+        }
+    }
+    for account in current {
+        if let Some(slot) = merged.iter_mut().find(|item| item.id == account.id) {
+            *slot = account.clone();
+        } else {
+            merged.push(account.clone());
+        }
+    }
+    merged
+}
+
 fn persist(app: &AppHandle, state: &AppState, accounts: &[TotpAccount]) -> CmdResult<()> {
     let mut stamped = accounts.to_vec();
     crate::sync::prepare_local_change(state, &mut stamped);
@@ -51,15 +69,48 @@ fn lock_vault(state: &AppState) -> CmdResult<std::sync::MutexGuard<'_, ()>> {
         .map_err(|_| "保险箱状态不可用".to_string())
 }
 
-fn load_accounts(state: &AppState) -> CmdResult<(Vec<TotpAccount>, bool)> {
+pub(crate) fn load_accounts(state: &AppState) -> CmdResult<(Vec<TotpAccount>, bool)> {
     let raw = read_raw(state)?;
-    let (accounts, migrated) = state.vault.load(raw.as_ref())?;
-    if migrated {
+    let (mut accounts, raw_migrated) = state.vault.load(raw.as_ref())?;
+    let mut migrated = raw_migrated;
+    if raw_migrated {
         // 首次把 Electron v10 数据转为 AES-GCM 存储（迁移不触发云端同步）
         let vault_json = state.vault.save(&accounts)?;
         let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
         store.set_vault(vault_json);
+        store.mark_legacy_vault_merged(accounts.len());
         store.flush();
+    }
+
+    let pending = {
+        let store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
+        store.legacy_vault_pending()
+    };
+    if pending {
+        let legacy_vault =
+            crate::store::read_legacy_from_dirs(&crate::store::legacy_app_support_dirs()).vault;
+        let Some(legacy_vault) = legacy_vault else {
+            let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
+            store.mark_legacy_vault_merged(accounts.len());
+            store.flush();
+            return Ok((accounts, migrated));
+        };
+        match state.vault.load_legacy(&legacy_vault) {
+            Ok(legacy_accounts) => {
+                let merged = merge_legacy_accounts(&accounts, &legacy_accounts);
+                let vault_json = state.vault.save(&merged)?;
+                let mut store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
+                store.set_vault(vault_json);
+                store.mark_legacy_vault_merged(merged.len());
+                store.flush();
+                migrated = migrated || !legacy_accounts.is_empty();
+                accounts = merged;
+            }
+            Err(error) if accounts.is_empty() => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "合并旧版验证码保险箱失败，保留当前保险箱");
+            }
+        }
     }
     Ok((accounts, migrated))
 }
@@ -219,7 +270,7 @@ pub fn auth_paste(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Value
 
 #[tauri::command]
 pub fn auth_migration_status(state: State<'_, AppState>) -> CmdResult<Value> {
-    let (has_legacy, has_vault) = {
+    let (has_legacy, has_vault, pending_legacy_merge) = {
         let store = state.store.lock().map_err(|_| "存储不可用".to_string())?;
         let vault = store.vault();
         (
@@ -229,11 +280,54 @@ pub fn auth_migration_status(state: State<'_, AppState>) -> CmdResult<Value> {
                 .and_then(|v| v.get("v"))
                 .and_then(Value::as_u64)
                 == Some(3),
+            store.legacy_vault_pending(),
         )
     };
+    let legacy_file_vault =
+        crate::store::read_legacy_from_dirs(&crate::store::legacy_app_support_dirs())
+            .vault
+            .is_some();
     Ok(json!({
         "legacyVault": has_legacy,
         "encryptedVault": has_vault,
+        "legacyFileVault": legacy_file_vault,
+        "pendingLegacyMerge": pending_legacy_merge,
         "cachedAccounts": state.vault.cached_accounts().map(|a| a.len()),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(id: &str, issuer: &str, secret: &str) -> TotpAccount {
+        TotpAccount {
+            id: id.to_string(),
+            issuer: issuer.to_string(),
+            account: "me".to_string(),
+            secret: secret.to_string(),
+            algorithm: "SHA1".to_string(),
+            digits: 6,
+            period: 30,
+            created_at: 1,
+            remark: None,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn legacy_merge_keeps_order_and_prefers_current_values() {
+        let legacy = vec![account("a", "OLD-A", "AAA"), account("b", "OLD-B", "BBB")];
+        let current = vec![
+            account("c", "NEW-C", "CCC"),
+            account("a", "NEW-A", "NEWAAA"),
+        ];
+        let merged = merge_legacy_accounts(&current, &legacy);
+        let ids: Vec<&str> = merged.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+        assert_eq!(merged[0].issuer, "NEW-A");
+        assert_eq!(merged[0].secret, "NEWAAA");
+        assert_eq!(merged[1].secret, "BBB");
+        assert_eq!(merged[2].issuer, "NEW-C");
+    }
 }

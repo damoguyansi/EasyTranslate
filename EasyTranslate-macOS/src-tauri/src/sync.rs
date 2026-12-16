@@ -147,9 +147,49 @@ impl KdfParams {
         })
     }
 
+    /// 旧版同步文件没有携带 KDF 参数，salt 只保存在旧电脑的 settings.sync 里。
+    /// 旧版实现始终使用默认的 m/t/p，因此这里允许用户只补填 Base64 salt。
+    fn from_legacy_salt(salt_b64: &str) -> Option<Self> {
+        let salt = B64.decode(salt_b64.trim()).ok()?;
+        if salt.len() != 16 {
+            return None;
+        }
+        Some(Self {
+            salt,
+            m: DEFAULT_M,
+            t: DEFAULT_T,
+            p: DEFAULT_P,
+        })
+    }
+
     fn derive(&self, passphrase: &str) -> Result<Zeroizing<Vec<u8>>, String> {
         derive_kek(passphrase, &self.salt, self.m, self.t, self.p)
     }
+}
+
+/// 解析远端密文的 KDF 参数：优先用密文自带的；旧格式没有时依次尝试用户填写的旧 salt、
+/// 本机旧版配置里的 salt/m/t/p。返回 `Ok(None)` 表示三方都没有可用参数；
+/// 密文自带参数超出安全范围时返回 Err（由 `KdfParams::from_remote` 拒绝）。
+fn params_for_remote(
+    raw: &Value,
+    local_config: &Value,
+    legacy_salt: Option<&str>,
+) -> Result<Option<KdfParams>, String> {
+    if let Some(params) = KdfParams::from_remote(raw)? {
+        return Ok(Some(params));
+    }
+    if let Some(params) = legacy_salt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(KdfParams::from_legacy_salt)
+    {
+        return Ok(Some(params));
+    }
+    Ok(KdfParams::from_config(local_config))
+}
+
+fn missing_legacy_salt_error() -> String {
+    "云端同步文件来自旧版本且缺少 salt；本机也没有旧版同步配置。请先在原来启用同步的电脑升级并重新同步，或在「旧版同步修复」中填入旧电脑 store.json 的 settings.sync.salt（Base64）".to_string()
 }
 
 fn derive_kek(
@@ -417,12 +457,9 @@ fn lock_vault(state: &AppState) -> Result<std::sync::MutexGuard<'_, ()>, String>
 }
 
 fn load_local(state: &AppState) -> Result<(Vec<TotpAccount>, BTreeMap<String, i64>), String> {
-    let raw = state
-        .store
-        .lock()
-        .map_err(|_| "存储不可用".to_string())?
-        .vault();
-    let (accounts, _) = state.vault.load(raw.as_ref())?;
+    // 走 Auth 的同一入口：先把旧版 Electron 保险箱迁移/合并到 v3，再参与同步，
+    // 避免同步先读到空保险箱并把旧账号覆盖掉。
+    let (accounts, _) = crate::auth_commands::load_accounts(state)?;
     let tombstones = config_of(state)?
         .get("tombstones")
         .cloned()
@@ -572,6 +609,19 @@ pub fn sync_restore(state: tauri::State<'_, AppState>) -> CmdResult<bool> {
     let Some(key) = load_remembered_key() else {
         return Ok(false);
     };
+    // 「记住此设备」里的密钥可能来自旧同步配置。先拿它实际解一次云端文件；
+    // 解不开就丢弃旧的记住密钥并回到锁定状态，让用户用新口令解锁，
+    // 而不是顶着「已解锁」的状态一直同步失败。
+    if let Ok((remote, _)) = remote_for(&state) {
+        if let Ok(Some((bytes, _))) = remote.read() {
+            if let Ok(raw) = serde_json::from_slice::<Value>(&bytes) {
+                if raw.get("d").is_some() && decrypt_payload(&key, &raw).is_err() {
+                    forget_key();
+                    return Ok(false);
+                }
+            }
+        }
+    }
     *state
         .sync
         .kek
@@ -649,6 +699,14 @@ pub fn sync_now(state: &AppState) -> CmdResult<Value> {
             Ok(result)
         }
         Err(error) => {
+            // 云端口令已变化或本机旧密钥已失效：清掉内存与钥匙串中的旧密钥，
+            // 让 UI 回到「需要输入口令」，下次解锁会按远端密文里的新 KDF 参数派生。
+            if error.contains("口令不正确") || error.contains("同步密钥无效") {
+                if let Ok(mut kek) = state.sync.kek.lock() {
+                    *kek = None;
+                }
+                forget_key();
+            }
             if let Ok(mut store) = state.store.lock() {
                 store.update_settings(&json!({
                     "sync": { "lastError": error.clone() }
@@ -899,9 +957,10 @@ pub async fn sync_enable(
     provider: Value,
     passphrase: String,
     remember: Option<bool>,
+    legacy_salt: Option<String>,
 ) -> CmdResult<Value> {
     block_on_state(app, move |state| {
-        sync_enable_impl(state, provider, passphrase, remember)
+        sync_enable_impl(state, provider, passphrase, remember, legacy_salt)
     })
     .await
 }
@@ -911,9 +970,10 @@ pub async fn sync_preview(
     app: tauri::AppHandle,
     provider: Value,
     passphrase: String,
+    legacy_salt: Option<String>,
 ) -> CmdResult<Value> {
     block_on_state(app, move |state| {
-        sync_preview_impl(state, provider, passphrase)
+        sync_preview_impl(state, provider, passphrase, legacy_salt)
     })
     .await
 }
@@ -1055,8 +1115,48 @@ fn sync_resolve_impl(state: &AppState, id: String, choice: String) -> CmdResult<
     resolve_conflict(state, &id, &choice)
 }
 
+#[tauri::command]
+pub async fn sync_reset_legacy(app: tauri::AppHandle, provider: Value) -> CmdResult<Value> {
+    block_on_state(app, move |_state| sync_reset_legacy_impl(provider)).await
+}
+
+/// 仅归档「明确是旧格式且不含 salt」的 auth.sync：先写 `.legacy-<ts>.bak`，再移除原文件。
+/// 新格式、损坏文件或不像同步文件的 JSON 都拒绝处理。
+fn sync_reset_legacy_impl(provider: Value) -> CmdResult<Value> {
+    let mut config = normalize_provider(&provider)?;
+    let password = config
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(webdav_password);
+    config["enabled"] = json!(true);
+    let remote = RemoteKind::from_config(&config, password)?;
+    let Some((bytes, _)) = remote.read()? else {
+        return Ok(json!({ "archived": false, "backups": [] }));
+    };
+    let raw: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("远端 auth.sync 不是有效 JSON，未做改动：{e}"))?;
+    if KdfParams::from_remote(&raw)?.is_some() {
+        return Err("云端同步文件已携带新格式参数，不需要归档；未做改动".to_string());
+    }
+    let looks_like_legacy = raw.get("v").and_then(Value::as_u64) == Some(1)
+        && raw.get("n").and_then(Value::as_str).is_some()
+        && raw.get("d").and_then(Value::as_str).is_some();
+    if !looks_like_legacy {
+        return Err("云端 auth.sync 不是可识别的旧版同步文件，未做改动".to_string());
+    }
+    let backups = remote.archive_legacy(now_ms())?;
+    Ok(json!({ "archived": !backups.is_empty(), "backups": backups }))
+}
+
 /// 合并预览：不写任何数据，返回云端/本机账号数与潜在冲突。
-fn sync_preview_impl(state: &AppState, provider: Value, passphrase: String) -> CmdResult<Value> {
+fn sync_preview_impl(
+    state: &AppState,
+    provider: Value,
+    passphrase: String,
+    legacy_salt: Option<String>,
+) -> CmdResult<Value> {
     let mut config = normalize_provider(&provider)?;
     let password = config
         .get("password")
@@ -1067,6 +1167,7 @@ fn sync_preview_impl(state: &AppState, provider: Value, passphrase: String) -> C
     config["enabled"] = json!(true);
     let remote = RemoteKind::from_config(&config, password)?;
     let entries = remote.read_all()?;
+    let local_config = config_of(state)?;
     if entries.is_empty() {
         let (local, _) = load_local(state)?;
         return Ok(json!({
@@ -1083,9 +1184,8 @@ fn sync_preview_impl(state: &AppState, provider: Value, passphrase: String) -> C
     for entry in entries {
         let raw: Value = serde_json::from_slice(&entry.bytes)
             .map_err(|e| format!("同步文件 {} 格式无效：{e}", entry.name))?;
-        let params = KdfParams::from_remote(&raw)?.ok_or_else(|| {
-            "云端文件来自旧版本且缺少 salt；请先在原电脑升级并重新同步".to_string()
-        })?;
+        let params = params_for_remote(&raw, &local_config, legacy_salt.as_deref())?
+            .ok_or_else(missing_legacy_salt_error)?;
         let key = params.derive(&passphrase)?;
         let payload = decrypt_payload(&key, &raw)?;
         remote_accounts.extend(payload.accounts);
@@ -1201,6 +1301,7 @@ fn sync_enable_impl(
     provider: Value,
     passphrase: String,
     remember: Option<bool>,
+    legacy_salt: Option<String>,
 ) -> CmdResult<Value> {
     let remember = remember.unwrap_or(false);
     if passphrase.trim().len() < 8 {
@@ -1231,11 +1332,8 @@ fn sync_enable_impl(
         Some((bytes, _)) => {
             let raw: Value =
                 serde_json::from_slice(bytes).map_err(|e| format!("同步文件格式无效：{e}"))?;
-            KdfParams::from_remote(&raw)?
-                .or_else(|| KdfParams::from_config(&existing))
-                .ok_or_else(|| {
-                    "云端文件来自旧版本且缺少 salt；请先在原电脑升级并重新同步".to_string()
-                })?
+            params_for_remote(&raw, &existing, legacy_salt.as_deref())?
+                .ok_or_else(missing_legacy_salt_error)?
         }
         None => KdfParams::from_config(&existing).unwrap_or(KdfParams::random()?),
     };
@@ -1572,6 +1670,54 @@ mod tests {
     }
 
     #[test]
+    fn stale_sync_key_is_cleared_after_decrypt_failure() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("et-sync-stale-key-{stamp}"));
+        let sync_dir = root.join("cloud");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let params = test_params();
+        let remote_key = params.derive("new passphrase").unwrap();
+        let payload = SyncPayload {
+            v: 1,
+            updated_at: 1,
+            accounts: vec![account("a", 1, "AAA")],
+            tombstones: BTreeMap::new(),
+        };
+        remote_write_payload(&folder(&sync_dir), &remote_key, &payload, &params, None).unwrap();
+
+        let mut state = AppState::new(root.join("store"));
+        state.vault = crate::auth::Vault::with_test_key(vec![5u8; 32]);
+        save_local(&state, &[], &BTreeMap::new()).unwrap();
+        state.store.lock().unwrap().update_settings(&json!({
+            "sync": {
+                "enabled": true,
+                "dir": sync_dir.display().to_string(),
+                "salt": B64.encode(&params.salt),
+                "m": params.m,
+                "t": params.t,
+                "p": params.p
+            }
+        }));
+        // 模拟旧版本/旧口令遗留在内存里的已解锁密钥。
+        *state.sync.kek.lock().unwrap() =
+            Some(derive_kek("old passphrase", &params.salt, params.m, params.t, params.p).unwrap());
+        let error = sync_now(&state).unwrap_err();
+        assert!(error.contains("口令不正确") || error.contains("文件已损坏"));
+        assert!(
+            state.sync.kek.lock().unwrap().is_none(),
+            "旧密钥必须被清掉，UI 才会要求重新输入口令"
+        );
+        assert!(config_of(&state).unwrap()["lastError"]
+            .as_str()
+            .unwrap()
+            .contains("口令"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn merges_icloud_conflict_copies() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1667,6 +1813,64 @@ mod tests {
             decrypt_payload(&key_b, &encrypted).unwrap().accounts.len(),
             1
         );
+    }
+
+    #[test]
+    fn legacy_remote_without_salt_falls_back_to_local_config_or_explicit_salt() {
+        let params = test_params();
+        let key = params.derive("pass phrase").unwrap();
+        let payload = SyncPayload {
+            v: 1,
+            updated_at: 1,
+            accounts: vec![account("a", 1, "AAA")],
+            tombstones: BTreeMap::new(),
+        };
+        let mut legacy_remote = encrypt_payload(&key, &payload, &params).unwrap();
+        let object = legacy_remote.as_object_mut().unwrap();
+        for key in ["s", "m", "t", "p"] {
+            object.remove(key);
+        }
+        assert!(KdfParams::from_remote(&legacy_remote).unwrap().is_none());
+
+        let old_local_config = json!({
+            "salt": B64.encode(&params.salt),
+            "m": params.m,
+            "t": params.t,
+            "p": params.p
+        });
+        let resolved = params_for_remote(&legacy_remote, &old_local_config, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.salt, params.salt);
+        assert_eq!(resolved.m, params.m);
+        assert_eq!(resolved.t, params.t);
+        assert_eq!(resolved.p, params.p);
+        let resolved_key = resolved.derive("pass phrase").unwrap();
+        assert_eq!(
+            decrypt_payload(&resolved_key, &legacy_remote)
+                .unwrap()
+                .accounts
+                .len(),
+            1
+        );
+
+        let salt = [6u8; 16];
+        let explicit =
+            params_for_remote(&legacy_remote, &json!({}), Some(B64.encode(salt).as_str()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(explicit.salt, salt);
+        assert!(params_for_remote(&legacy_remote, &json!({}), None)
+            .unwrap()
+            .is_none());
+
+        // 新格式仍以密文自带参数为准，不被旧 salt 干扰。
+        let modern = encrypt_payload(&key, &payload, &params).unwrap();
+        let modern_params =
+            params_for_remote(&modern, &old_local_config, Some(B64.encode(salt).as_str()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(modern_params.salt, params.salt);
     }
 
     #[test]

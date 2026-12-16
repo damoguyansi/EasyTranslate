@@ -339,3 +339,22 @@ button.phon:hover { background: var(--accent-soft); color: var(--accent); }
 }
 .sync-banner[hidden] { display: none; }
 .sync-banner span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Auth 同步配置弹窗 */
+.sync-intro {
+  margin: 0 0 10px; padding: 9px 10px; border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 11.5px; line-height: 1.55; color: var(--text-2);
+}
+.sync-intro b { font-weight: 600; color: var(--text); }
+.seg.sync-provider { display: flex; width: 100%; margin-bottom: 10px; }
+.seg.sync-provider button { flex: 1; }
+.hint.sync-pane-hint { margin: 4px 0 8px; padding: 0; line-height: 1.55; }
+.legacy-sync-repair {
+  margin: 8px 0 6px; padding: 7px 9px; border-radius: 8px;
+  background: var(--hover); font-size: 11px; color: var(--text-2);
+}
+.legacy-sync-repair summary { cursor: pointer; user-select: none; }
+.legacy-sync-repair[open] summary { margin-bottom: 7px; }
+.legacy-sync-repair .row { margin-bottom: 6px; }
+.legacy-sync-repair .hint { padding: 0; line-height: 1.5; }

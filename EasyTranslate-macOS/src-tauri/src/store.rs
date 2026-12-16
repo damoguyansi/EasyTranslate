@@ -54,10 +54,18 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 旧版 Electron 数据目录：`~/Library/Application Support/EasyTranslate`
-pub fn legacy_app_support_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/EasyTranslate"))
+/// 旧版 Electron 实际使用的 userData 目录是 package name 对应的
+/// `~/Library/Application Support/easytranslate-macos`；同时保留文档里出现过的
+/// `EasyTranslate` / `easytranslate` 目录作为兼容候选，按优先级依次查找。
+pub fn legacy_app_support_dirs() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let base = PathBuf::from(home).join("Library/Application Support");
+    ["easytranslate-macos", "EasyTranslate", "easytranslate"]
+        .into_iter()
+        .map(|name| base.join(name))
+        .collect()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -150,10 +158,91 @@ pub fn read_legacy(dir: &Path) -> LegacyImport {
                 import.settings = Some(normalize_settings(&json!({ "theme": theme })));
             }
         }
+        if let Some(drafts) = data.get("drafts").and_then(Value::as_object) {
+            import.drafts = drafts.clone();
+        }
         return import;
     }
 
     LegacyImport::default()
+}
+
+/// 依次检查多个候选目录，返回第一个存在的旧版数据文件。
+pub fn read_legacy_from_dirs(dirs: &[PathBuf]) -> LegacyImport {
+    for dir in dirs {
+        let import = read_legacy(dir);
+        if import.source.is_some() {
+            return import;
+        }
+    }
+    LegacyImport::default()
+}
+
+/// 只回填用户尚未在新版里改过的默认设置；已有非默认值保持不变。
+fn fill_untouched_defaults(current: &mut Value, legacy: &Value, defaults: &Value) {
+    if let (Some(current_map), Some(legacy_map), Some(default_map)) = (
+        current.as_object_mut(),
+        legacy.as_object(),
+        defaults.as_object(),
+    ) {
+        for (key, legacy_value) in legacy_map {
+            match (current_map.get_mut(key), default_map.get(key)) {
+                (Some(current_value), Some(default_value)) => {
+                    fill_untouched_defaults(current_value, legacy_value, default_value);
+                }
+                (None, _) => {
+                    current_map.insert(key.clone(), legacy_value.clone());
+                }
+                _ => {}
+            }
+        }
+    } else if current == defaults {
+        *current = legacy.clone();
+    }
+}
+
+/// 对已经被旧版错误路径创建过 store.json 的用户做一次性回填：
+/// 设置只填补未改动的默认值，历史仅在为空时导入，草稿只补缺失键，保险箱为空时接管旧密文。
+fn backfill_legacy(data: &mut Value, legacy: &LegacyImport) {
+    if let Some(legacy_settings) = &legacy.settings {
+        let defaults = default_settings();
+        if let Some(settings) = data.get_mut("settings") {
+            fill_untouched_defaults(settings, legacy_settings, &defaults);
+        }
+    }
+    let history_empty = data
+        .get("history")
+        .and_then(Value::as_array)
+        .map(|items| items.is_empty())
+        .unwrap_or(true);
+    if history_empty && !legacy.history.is_empty() {
+        data["history"] = json!(legacy.history);
+    }
+    if !legacy.drafts.is_empty() {
+        if !data["drafts"].is_object() {
+            data["drafts"] = json!({});
+        }
+        if let Some(drafts) = data["drafts"].as_object_mut() {
+            for (key, value) in &legacy.drafts {
+                drafts.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    if let Some(legacy_vault) = &legacy.vault {
+        let vault_empty = data
+            .get("vault")
+            .map(|vault| {
+                vault.is_null()
+                    || vault
+                        .as_object()
+                        .map(|object| object.is_empty())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(true);
+        if vault_empty {
+            data["vault"] = legacy_vault.clone();
+        }
+    }
 }
 
 /// 应用数据存储。
@@ -167,33 +256,62 @@ pub struct Store {
 
 impl Store {
     pub fn load(dir: PathBuf) -> Self {
-        Self::load_with_legacy(dir, legacy_app_support_dir())
+        // 单元测试不读取真实 HOME 下的数据，避免测试被本机旧数据污染。
+        let legacy_dirs = if cfg!(test) {
+            Vec::new()
+        } else {
+            legacy_app_support_dirs()
+        };
+        Self::load_with_legacy_dirs(dir, legacy_dirs)
     }
 
     /// 指定旧版目录（`None` 表示不导入），便于测试与迁移诊断。
     pub fn load_with_legacy(dir: PathBuf, legacy_dir: Option<PathBuf>) -> Self {
+        Self::load_with_legacy_dirs(dir, legacy_dir.into_iter().collect())
+    }
+
+    /// 指定多个旧版候选目录（按顺序取第一个存在的旧文件）。
+    pub fn load_with_legacy_dirs(dir: PathBuf, legacy_dirs: Vec<PathBuf>) -> Self {
         let path = dir.join(STORE_FILE);
+        let legacy = read_legacy_from_dirs(&legacy_dirs);
         if let Some(data) = read_json(&path) {
-            let data = Self::normalize_document(data);
-            return Self {
+            let mut data = Self::normalize_document(data);
+            let mut dirty = false;
+            // 旧版曾把 store.json 建在了新目录，但迁移路径写错导致数据没导入。
+            // 首次加载新版时补做一次回填；已有的迁移标记不重复处理。
+            if legacy.source.is_some() && data.pointer("/migration/electronV3").is_none() {
+                backfill_legacy(&mut data, &legacy);
+                let vault_present = legacy.vault.is_some();
+                data["migration"] = json!({
+                    "electronV3": {
+                        "at": now_ms(),
+                        "source": legacy.source.as_ref().map(|p| p.display().to_string()),
+                        "history": data["history"].as_array().map(|a| a.len()).unwrap_or(0),
+                        "vault": vault_present,
+                        "vaultMerged": !vault_present,
+                        "notified": false
+                    }
+                });
+                dirty = true;
+            }
+            let mut store = Self {
                 dir,
                 path,
                 data,
-                dirty: false,
+                dirty,
                 warning: None,
             };
+            store.flush();
+            return store;
         }
 
-        let legacy = match legacy_dir {
-            Some(legacy_dir) => read_legacy(&legacy_dir),
-            None => LegacyImport::default(),
-        };
+        let vault_present = legacy.vault.is_some();
         let mut data = Self::normalize_document(json!({
             "schemaVersion": SCHEMA_VERSION,
             "settings": legacy.settings.clone().unwrap_or_else(default_settings),
-            "history": legacy.history,
-            "vault": legacy.vault,
-            "drafts": legacy.drafts,
+            "history": legacy.history.clone(),
+            "vault": legacy.vault.clone(),
+            "drafts": legacy.drafts.clone(),
         }));
         if legacy.source.is_some() {
             data["migration"] = json!({
@@ -201,7 +319,8 @@ impl Store {
                     "at": now_ms(),
                     "source": legacy.source.as_ref().map(|p| p.display().to_string()),
                     "history": data["history"].as_array().map(|a| a.len()).unwrap_or(0),
-                    "vault": data["vault"].is_object(),
+                    "vault": vault_present,
+                    "vaultMerged": !vault_present,
                     "notified": false
                 }
             });
@@ -378,6 +497,34 @@ impl Store {
         }
     }
 
+    /// 旧版 Electron 保险箱是否还等待合并进当前的 v3 保险箱。
+    pub fn legacy_vault_pending(&self) -> bool {
+        let has_vault = self
+            .data
+            .pointer("/migration/electronV3/vault")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let merged = self
+            .data
+            .pointer("/migration/electronV3/vaultMerged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        has_vault && !merged
+    }
+
+    /// 标记旧版保险箱已经解密并合并完成。
+    pub fn mark_legacy_vault_merged(&mut self, accounts: usize) {
+        if let Some(v3) = self
+            .data
+            .get_mut("migration")
+            .and_then(|migration| migration.get_mut("electronV3"))
+        {
+            v3["vaultMerged"] = json!(true);
+            v3["vaultAccounts"] = json!(accounts);
+            self.dirty = true;
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -490,6 +637,86 @@ mod tests {
         assert_eq!(settings["translate"]["autoCopy"], true);
         assert_eq!(settings["shortcuts"]["capture"], "Alt+Z");
         assert_eq!(settings["shortcuts"]["toggle"], "CommandOrControl+Shift+T");
+
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(legacy_dir);
+    }
+
+    #[test]
+    fn imports_real_electron_v2_store_from_candidate_dir() {
+        let dir = temp_dir("v2-new");
+        let legacy_dir = temp_dir("v2-legacy");
+        let legacy_path = legacy_dir.join("easytranslate.json");
+        let legacy = json!({
+            "authAccountsEncrypted": { "version": 1, "data": "djEwTEGACY", "updatedAt": 1 },
+            "theme": "light",
+            "translateHistory": [
+                { "source": "hi", "target": "你好", "from": "en", "to": "zh-Hans", "ts": 2 }
+            ]
+        });
+        let raw_before = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&legacy_path, &raw_before).unwrap();
+
+        let store = Store::load_with_legacy_dirs(dir.clone(), vec![legacy_dir.clone()]);
+        assert_eq!(store.settings()["theme"], "light");
+        assert_eq!(store.history().len(), 1);
+        assert_eq!(store.vault().unwrap()["data"], "djEwTEGACY");
+        assert_eq!(
+            fs::read(&legacy_path).unwrap(),
+            raw_before,
+            "旧文件不应被改写"
+        );
+        let migration = store.migration();
+        assert_eq!(migration["electronV3"]["vault"], true);
+        assert!(store.legacy_vault_pending());
+        assert!(migration["electronV3"]["source"]
+            .as_str()
+            .unwrap()
+            .ends_with("easytranslate.json"));
+
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(legacy_dir);
+    }
+
+    #[test]
+    fn backfills_existing_store_and_preserves_user_values() {
+        let dir = temp_dir("backfill-new");
+        let legacy_dir = temp_dir("backfill-legacy");
+        {
+            let mut store = Store::load_with_legacy_dirs(dir.clone(), Vec::new());
+            store.update_settings(&json!({ "theme": "dark" }));
+            store.add_history("new", "新记录", "en", "zh-Hans");
+            store.set_draft("existing", "new-value");
+            store.flush();
+        }
+        let legacy = json!({
+            "authAccountsEncrypted": { "version": 1, "data": "djEwOLD", "updatedAt": 1 },
+            "theme": "light",
+            "translateHistory": [
+                { "source": "old", "target": "旧记录", "from": "en", "to": "zh-Hans", "ts": 1 }
+            ],
+            "drafts": { "existing": "old-value", "legacy-only": "old-draft" }
+        });
+        fs::write(
+            legacy_dir.join("easytranslate.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let store = Store::load_with_legacy_dirs(dir.clone(), vec![legacy_dir.clone()]);
+        assert_eq!(
+            store.settings()["theme"],
+            "dark",
+            "用户已改过的设置不被覆盖"
+        );
+        assert_eq!(store.history().len(), 1, "已有新历史不被旧历史覆盖");
+        assert_eq!(store.history()[0]["source"], "new");
+        let data = store.data();
+        assert_eq!(data["drafts"]["existing"], "new-value");
+        assert_eq!(data["drafts"]["legacy-only"], "old-draft");
+        assert_eq!(store.vault().unwrap()["data"], "djEwOLD");
+        assert!(store.migration()["electronV3"]["vault"].as_bool().unwrap());
+        assert!(store.legacy_vault_pending());
 
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(legacy_dir);

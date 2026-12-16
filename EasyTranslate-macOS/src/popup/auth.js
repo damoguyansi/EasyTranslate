@@ -23,7 +23,6 @@ export function initAuth() {
   const search = $('#authSearch');
   let accounts = [];
   let timer = null;
-  let loaded = false;
 
   function applyAccounts(next) {
     if (Array.isArray(next)) accounts = next;
@@ -39,7 +38,6 @@ export function initAuth() {
       accounts = [];
       toast(String(error.message || error), 'error');
     }
-    loaded = true;
     render();
   }
 
@@ -289,13 +287,15 @@ export function initAuth() {
           : info.lastConflicts
             ? ` · 合并 ${info.lastConflicts} 个冲突`
             : '';
+        const name = info.kind === 'icloud' ? 'iCloud 同步' : 'Auth 同步';
         syncText.textContent = info.lastSync
-          ? `Auth 同步已解锁 · 最近同步 ${new Date(info.lastSync).toLocaleTimeString()}${suffix}`
-          : `Auth 同步已解锁${suffix}`;
-        syncAction.textContent = '立即同步';
+          ? `${name}已解锁 · 最近同步 ${new Date(info.lastSync).toLocaleTimeString()}${suffix}`
+          : `${name}已解锁${suffix}`;
+        syncAction.textContent = info.lastError ? '重试同步' : '立即同步';
       } else {
-        syncText.textContent = `Auth 同步（${info.label || '已配置'}）已锁定，输入口令后拉取/推送`;
-        syncAction.textContent = '解锁';
+        const name = info.kind === 'icloud' ? 'iCloud 同步' : `Auth 同步（${info.label || '已配置'}）`;
+        syncText.textContent = `${name}已锁定，输入同步口令后拉取/推送`;
+        syncAction.textContent = '解锁并同步';
       }
     } catch {
       syncBanner.hidden = true;
@@ -305,7 +305,7 @@ export function initAuth() {
   async function unlockSync() {
     const body = document.createElement('div');
     body.innerHTML = `<label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
-      <p class="hint">口令仅用于本机派生密钥，不会上传</p>`;
+      <p class="hint">输入开启同步时设置的同步口令（不是 Apple ID 密码）；口令只在本机用于解密，不会上传。</p>`;
     openDialog({
       title: '解锁 Auth 同步',
       body,
@@ -337,6 +337,7 @@ export function initAuth() {
       toast(`已同步 ${result.accounts} 个账号`);
     } catch (error) {
       toast(String(error.message || error), 'error');
+      await refreshSyncBanner();
     }
     return undefined;
   });
@@ -357,6 +358,7 @@ export function initAuth() {
 
   api.on('sync:changed', () => {
     refreshSyncBanner();
+    if (everShown) load();
   });
   api.on('sync:error', (payload = {}) => {
     if (payload.message) toast(`同步失败：${payload.message}`, 'error');
@@ -367,8 +369,8 @@ export function initAuth() {
 
   function start() {
     if (!everShown || document.hidden) return;
-    if (!loaded) load();
-    else tick();
+    // 每次真正显示 Auth 都重新取账号元数据：后台/设置页同步完成后列表不会停留在旧快照。
+    load();
     clearInterval(timer);
     timer = setInterval(tick, 1000);
   }

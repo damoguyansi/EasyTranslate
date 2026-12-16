@@ -206,8 +206,8 @@ fn average_color(frame: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> (f64, f64
     for y in y0..y1 {
         for x in x0..x1 {
             let index = ((y * frame.width + x) * 4) as usize;
-            for channel in 0..4 {
-                sum[channel] += frame.rgba[index + channel] as u64;
+            for (channel, value) in sum.iter_mut().enumerate() {
+                *value += frame.rgba[index + channel] as u64;
             }
             count += 1;
         }

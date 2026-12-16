@@ -142,7 +142,7 @@ export function initSettings() {
   const syncPassphrase = (title, okText, action) => {
     const body = document.createElement('div');
     body.innerHTML = `<label class="row"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
-      <p class="hint">至少 8 位；忘记口令将无法恢复同步数据</p>`;
+      <p class="hint">输入开启同步时设置的口令（至少 8 位，不是 Apple ID 密码）。口令只在本机用于解密，不会上传。</p>`;
     openDialog({
       title,
       body,
@@ -155,9 +155,11 @@ export function initSettings() {
         }
         try {
           await action(passphrase);
+          api.emit('sync:changed', {});
           await refreshSync();
         } catch (error) {
           toast(String(error.message || error), 'error');
+          await refreshSync();
           return false;
         }
         return true;
@@ -172,27 +174,36 @@ export function initSettings() {
       syncInfo = null;
     }
     if (!syncInfo) return;
-    $('#syncState').textContent = !syncInfo.enabled
-      ? '未启用'
-      : syncInfo.unlocked
-        ? '已启用 · 已解锁'
-        : '已启用 · 已锁定';
+    const enabled = !!syncInfo.enabled;
+    const unlocked = !!syncInfo.unlocked;
+    $('#syncState').textContent = !enabled ? '未启用' : unlocked ? '已开启 · 已解锁' : '已开启 · 需要输入口令';
     $('#syncBadge').textContent = syncInfo.enabled ? (syncInfo.unlocked ? '●' : '🔒') : '';
-    $('#syncService').textContent = syncInfo.enabled ? syncInfo.label || '已配置' : '未配置';
+    $('#syncService').textContent = !enabled
+      ? '未配置'
+      : syncInfo.kind === 'icloud'
+        ? 'iCloud Drive（同一 Apple ID 自动同步）'
+        : syncInfo.label || 'WebDAV';
+    $('#syncConfig').textContent = enabled ? '更换' : '设置';
     $('#syncPasswordRow').hidden = !(syncInfo.enabled && syncInfo.kind === 'webdav');
-    $('#syncLast').textContent = syncInfo.lastSync
-      ? new Date(syncInfo.lastSync).toLocaleString()
-      : '—';
-    if (syncInfo.remember) $('#syncState').textContent += ' · 已记住此设备';
+    $('#syncLast').textContent = enabled ? (syncInfo.lastSync ? new Date(syncInfo.lastSync).toLocaleString() : '尚未同步') : '—';
+    if (enabled && syncInfo.remember) $('#syncState').textContent += ' · 已记住';
+    const actionRow = $('#syncActionRow');
+    if (actionRow) actionRow.hidden = !enabled;
+    $('#syncUnlock').hidden = !enabled || unlocked;
+    $('#syncRun').hidden = !enabled || !unlocked;
+    $('#syncOff').hidden = !enabled;
     $('#syncConflictRow').hidden = !(syncInfo.lastConflicts > 0);
     const errorEl = $('#syncError');
     if (errorEl) {
       if (syncInfo.lastError) {
         errorEl.hidden = false;
-        errorEl.textContent = `上次同步失败：${syncInfo.lastError}（本地数据未丢失，可重试）`;
+        const keyChanged = syncInfo.lastError.includes('口令') || syncInfo.lastError.includes('密钥');
+        errorEl.textContent = keyChanged
+          ? `同步口令与云端不一致或已变更：请点「输入口令并同步」，填写这台 Mac 原来使用的同步口令。`
+          : `上次同步失败：${syncInfo.lastError}（本机数据未丢失，可重试）`;
       } else if (syncInfo.lastConflicts > 0) {
         errorEl.hidden = false;
-        errorEl.textContent = `上次同步合并了 ${syncInfo.lastConflicts} 个冲突（已取较新版本）`;
+        errorEl.textContent = `有 ${syncInfo.lastConflicts} 个账号两端内容不同，请点「选择版本」决定保留哪一边。`;
       } else {
         errorEl.hidden = true;
         errorEl.textContent = '';
@@ -202,16 +213,17 @@ export function initSettings() {
 
   $('#syncConfig').addEventListener('click', () => {
     if (syncInfo?.enabled) {
-      toast('同步已启用；更换服务请先关闭同步');
+      toast('同步已开启。要更换方式或口令，请先点「关闭」；云端密文不会被删除。');
       return;
     }
     const body = document.createElement('div');
-    body.innerHTML = `<div class="seg" data-provider>
-        <button type="button" data-kind="icloud" class="on">iCloud Drive</button>
+    body.innerHTML = `<div class="sync-intro"><b>只同步验证码（Auth）账号</b>，不同步密码、翻译或 JSON。两台 Mac 登录同一 Apple ID 后，都开启同步并填写<b>同一个同步口令</b>即可自动汇合；口令不是 Apple ID 密码。</div>
+      <div class="seg sync-provider" data-provider>
+        <button type="button" data-kind="icloud" class="on">iCloud Drive（推荐）</button>
         <button type="button" data-kind="webdav">WebDAV</button>
       </div>
       <div data-pane="icloud">
-        <p class="hint">将保存在 iCloud Drive/EasyTranslate/auth.sync，由系统自动同步；无需填写账号。</p>
+        <p class="hint sync-pane-hint">自动存到你的 iCloud Drive，无需填写服务器或 Apple ID。文件在离开这台 Mac 前已经加密，iCloud 只能看到密文。</p>
       </div>
       <div data-pane="webdav" hidden>
         <label class="row"><span class="label">服务器</span><input class="field" data-url placeholder="https://dav.jianguoyun.com/dav/" spellcheck="false" /></label>
@@ -219,10 +231,15 @@ export function initSettings() {
         <label class="row"><span class="label">应用密码</span><input type="password" class="field" data-passwd autocomplete="current-password" /></label>
         <div class="row"><span class="hint" style="flex:1">坚果云需使用「应用密码」</span><button type="button" class="btn ghost sm" data-test>测试连接</button></div>
       </div>
-      <label class="row" style="margin-top:8px"><span class="label">同步口令</span><input type="password" class="field" data-pass autocomplete="off" /></label>
-      <label class="row"><span class="label">在此 Mac 记住<small>密钥存入钥匙串，自动恢复</small></span>
+      <label class="row" style="margin-top:8px"><span class="label">同步口令<small>至少 8 位，两台 Mac 必须填同一个</small></span><input type="password" class="field" data-pass autocomplete="off" placeholder="自定一个同步口令" /></label>
+      <label class="row"><span class="label">在这台 Mac 记住<small>密钥存入系统钥匙串，下次自动解锁</small></span>
         <span class="switch"><input type="checkbox" data-remember checked /><span></span></span></label>
-      <p class="hint">口令至少 8 位；文件用口令派生密钥加密，云端只存密文</p>`;
+      <details class="legacy-sync-repair">
+        <summary>旧版同步文件修复（一般不用管）</summary>
+        <label class="row"><span class="label">旧 salt</span><input class="field mono" data-legacy-salt placeholder="16 字节 salt 的 Base64" spellcheck="false" autocomplete="off" /></label>
+        <p class="hint">只在提示「旧版本且缺少 salt」时使用：填写旧电脑 store.json 里的 settings.sync.salt；留空会先尝试读取本机旧配置。找不到旧 salt 时，启用时可按提示备份旧文件后重建。</p>
+      </details>
+      <p class="hint">端到端加密：口令只在本机派生密钥，忘记后无法找回，只能关闭同步后重新创建。</p>`;
 
     const setKind = (kind) => {
       body.querySelectorAll('[data-kind]').forEach((button) => button.classList.toggle('on', button.dataset.kind === kind));
@@ -244,7 +261,7 @@ export function initSettings() {
     });
 
     openDialog({
-      title: '配置 Auth 加密同步',
+      title: '开启验证码（Auth）同步',
       body,
       okText: '启用',
       onOk: async () => {
@@ -259,25 +276,64 @@ export function initSettings() {
           return false;
         }
         const remember = !!body.querySelector('[data-remember]')?.checked;
-        try {
-          const preview = await api
-            .invoke('sync_preview', { provider, passphrase })
-            .catch(() => null);
+        const legacySalt = body.querySelector('[data-legacy-salt]')?.value.trim() || '';
+        const enable = async () => {
+          const preview = await api.invoke('sync_preview', {
+            provider,
+            passphrase,
+            ...(legacySalt ? { legacySalt } : {})
+          });
           if (preview?.hasRemote && preview.remoteAccounts > 0) {
             const ok = await confirmDialog(
               '合并云端数据？',
               `云端 ${preview.remoteAccounts} 个账号，本机 ${preview.localAccounts} 个；将新增 ${preview.added} 个，冲突 ${preview.conflicts} 个（启用后可选择保留哪版）。`
             );
-            if (!ok) return false;
+            if (!ok) return null;
           }
-          const result = await api.invoke('sync_enable', { provider, passphrase, remember });
-          toast(`同步已启用：${result.label}`);
+          return api.invoke('sync_enable', {
+            provider,
+            passphrase,
+            remember,
+            ...(legacySalt ? { legacySalt } : {})
+          });
+        };
+        try {
+          const result = await enable();
+          if (!result) return false;
+          toast(`同步已开启：${result.label}`);
+          api.emit('sync:changed', result);
           await refreshSync();
+          return true;
         } catch (error) {
-          toast(String(error.message || error), 'error');
-          return false;
+          const message = String(error.message || error);
+          if (!message.includes('缺少 salt')) {
+            toast(message, 'error');
+            return false;
+          }
+          const reset = await confirmDialog(
+            '旧同步文件无法解密',
+            '云端 auth.sync 来自旧版且没有 salt，本机也找不到旧 salt。可以把旧文件改名备份为 auth.sync.legacy-*.bak，再创建新的加密同步；旧文件里的账号不会被导入，本机账号会成为新同步的初始内容。',
+            '备份并重建'
+          );
+          if (!reset) {
+            toast(message, 'error');
+            return false;
+          }
+          try {
+            const archived = await api.invoke('sync_reset_legacy', { provider });
+            const backups = archived?.backups || [];
+            toast(backups.length ? `已备份旧同步文件：${backups.join('、')}` : '旧同步文件已不存在，将创建新同步');
+            const result = await api.invoke('sync_enable', { provider, passphrase, remember });
+            toast(`同步已开启：${result.label}`);
+            api.emit('sync:changed', result);
+            await refreshSync();
+            return true;
+          } catch (retryError) {
+            toast(String(retryError.message || retryError), 'error');
+            await refreshSync();
+            return false;
+          }
         }
-        return true;
       }
     });
   });
@@ -311,7 +367,7 @@ export function initSettings() {
 
   $('#syncUnlock').addEventListener('click', () => {
     if (!syncInfo?.enabled) return toast('请先配置同步服务');
-    syncPassphrase('解锁同步', '解锁', (passphrase) => api.invoke('sync_unlock', { passphrase }));
+    syncPassphrase('输入同步口令', '解锁并同步', (passphrase) => api.invoke('sync_unlock', { passphrase }));
   });
 
   $('#syncRun').addEventListener('click', async () => {
@@ -319,20 +375,26 @@ export function initSettings() {
     try {
       const result = await api.invoke('sync_run');
       toast(`已同步 ${result.accounts} 个账号${result.conflicts ? `，合并 ${result.conflicts} 个冲突` : ''}`);
+      api.emit('sync:changed', result);
       await refreshSync();
     } catch (error) {
       toast(String(error.message || error), 'error');
+      await refreshSync();
     }
     return undefined;
   });
 
   $('#syncOff').addEventListener('click', async () => {
     if (!syncInfo?.enabled) return;
-    const ok = await confirmDialog('关闭同步？', '关闭后云端密文仍保留，但本机不再自动同步。');
+    const ok = await confirmDialog(
+      '关闭这台 Mac 的同步？',
+      '只停用这台 Mac 的自动同步，不会删除 iCloud/WebDAV 里的云端密文，也不会删除本机验证码账号。之后重新开启并输入原同步口令即可继续。'
+    );
     if (!ok) return;
     try {
       await api.invoke('sync_disable');
-      toast('同步已关闭');
+      toast('已关闭这台 Mac 的同步');
+      api.emit('sync:changed', {});
       await refreshSync();
     } catch (error) {
       toast(String(error.message || error), 'error');
@@ -362,6 +424,7 @@ export function initSettings() {
             try {
               await api.invoke('sync_resolve', { id: item.id, choice });
               row.innerHTML = `<span>${esc(item.issuer || item.id)}<small class="muted"> · 已处理</small></span>`;
+              api.emit('sync:changed', {});
               await refreshSync();
             } catch (error) {
               toast(String(error.message || error), 'error');

@@ -134,9 +134,9 @@ src-tauri/crates/et-macos/  macOS 原生能力
 ## 6. 存储与迁移
 
 - 新存储：`~/Library/Application Support/com.damoguyansi.easytranslate/store.json`，`schemaVersion: 4`，目录 0700 / 文件 0600，临时文件 + rename 原子写。
-- 首次启动读取旧文件（只读）：`~/Library/Application Support/EasyTranslate/easytranslate-v3.json`，缺失时尝试 v2 `easytranslate.json`。
+- 首次启动读取旧文件（只读）：优先 Electron 实际 userData 目录 `~/Library/Application Support/easytranslate-macos/easytranslate.json`（`authAccountsEncrypted` / `translateHistory` / `theme`）；同时兼容旧文档中的 `EasyTranslate/easytranslate-v3.json`。已有 `store.json` 但缺迁移标记时做一次性回填（不覆盖用户已改的设置/历史/草稿）。
 - 归一化 `translate.foreign_target → foreignTarget`、`translate.auto_copy → autoCopy`；未知键丢弃，缺失键用默认值补齐。
-- 保险箱：钥匙串（`com.damoguyansi.easytranslate` / `vault-key`）保存 32 字节密钥，AES-256-GCM 加密；首次打开 Auth 时解密 Electron safeStorage `v10`（PBKDF2-SHA1/saltysalt/1003 + AES-128-CBC）并改存新格式，失败不覆盖旧数据。
+- 保险箱：钥匙串（`com.damoguyansi.easytranslate` / `vault-key`）保存 32 字节密钥，AES-256-GCM 加密；首次打开 Auth 时解密 Electron safeStorage `v10`（PBKDF2-SHA1/saltysalt/1003 + AES-128-CBC）并与现有 v3 账号按 id 合并后改存新格式，失败不覆盖旧数据。
 - 账号元数据（不含 secret）下发给前端，验证码由 `auth_tick` 每秒批量计算；密钥只在 Rust 内存中。
 
 ## 7. 性能约束

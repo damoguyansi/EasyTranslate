@@ -2,13 +2,13 @@
 
 ## 1. 数据
 
-- 旧版目录：`~/Library/Application Support/EasyTranslate/`
-  - `easytranslate-v3.json`：设置、历史、草稿、旧保险箱。
-  - v2 的 `easytranslate.json` 作为次选。
+- 旧版实际目录：`~/Library/Application Support/easytranslate-macos/`
+  - `easytranslate.json`：Electron 的 `electron-store` 数据，顶层 `authAccountsEncrypted` 保存旧保险箱密文，`translateHistory`、`theme` 保存历史与主题。
+- 兼容候选目录：`~/Library/Application Support/EasyTranslate/` 与 `easytranslate/`，其中的 `easytranslate-v3.json`（设置/历史/草稿/vault）或 `easytranslate.json` 也会被识别，按顺序取第一个存在的旧文件。
 - 新 Store：`EasyTranslate` 的 Tauri app_data_dir 下 `store.json`，schemaVersion=4。
 - 首次启动只读旧文件，不修改；导入后旧文件保留，可用于回滚。
 - 导入内容：设置（主题/快捷键/翻译/密码/截图目录等）、翻译历史（最多 50 条）、草稿、Auth 保险箱密文。
-- Auth 保险箱：Electron v10 safeStorage 密文在 Rust 侧解密后，重新用钥匙串 + AES-256-GCM 保存；首次打开 Auth 可能弹钥匙串授权。
+- Auth 保险箱：Electron v10 safeStorage 密文在 Rust 侧解密后，与新版 v3 保险箱按账号 id 合并，再用钥匙串 + AES-256-GCM 保存；旧账号顺序优先，同 id 以新版内容为准。首次打开 Auth 可能弹钥匙串授权。
 
 ## 2. 签名与 TCC
 

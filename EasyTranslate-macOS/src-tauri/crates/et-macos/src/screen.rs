@@ -231,15 +231,15 @@ pub fn downscale(frame: &Frame, max_side: u32) -> (Vec<u8>, u32, u32) {
                 for sx in sx0..sx1.max(sx0 + 1) {
                     let index = ((sy.min(frame.height - 1) * frame.width + sx.min(frame.width - 1))
                         * 4) as usize;
-                    for channel in 0..4 {
-                        sum[channel] += frame.rgba[index + channel] as u32;
+                    for (channel, value) in sum.iter_mut().enumerate() {
+                        *value += frame.rgba[index + channel] as u32;
                     }
                     count += 1;
                 }
             }
             let index = ((y * width + x) * 4) as usize;
-            for channel in 0..4 {
-                out[index + channel] = (sum[channel] / count.max(1)) as u8;
+            for (channel, value) in out[index..index + 4].iter_mut().enumerate() {
+                *value = (sum[channel] / count.max(1)) as u8;
             }
         }
     }

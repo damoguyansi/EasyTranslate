@@ -48,13 +48,13 @@ APPLE_SIGNING_IDENTITY=796A034A1780D2719D7D711DEF36F7964A8C7368 \
 ## 5. Tag 与发布
 
 ```bash
-git tag tauri-v4.0.1
-git push origin tauri-v4.0.1
+git tag tauri-v4.0.2
+git push origin tauri-v4.0.2
 ```
 
 推送后 `release-macos.yml` 会构建 universal dmg 并发布 Release（Release 说明取自 `.github/release-notes/<tag>.md`）。
 
-**当前状态**：`tauri-v4.0.1` 为 Auth 同步安全修复版本，版本号已升至 4.0.1，说明文件为 `.github/release-notes/tauri-v4.0.1.md`。
+**当前状态**：`tauri-v4.0.2` 为 Auth 旧数据迁移与 iCloud 同步修复版本，版本号已升至 4.0.2，说明文件为 `.github/release-notes/tauri-v4.0.2.md`。
 
 ## 6. 延期项（不阻塞 beta，但不能写成完成）
 

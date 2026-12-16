@@ -180,6 +180,67 @@ impl RemoteKind {
         }
     }
 
+    /// 把无法解密的旧版 auth.sync（含 iCloud 冲突副本）改名归档为 `.legacy-<时间戳>.bak`，
+    /// 不删除任何字节；只有归档全部成功后才移除原文件名。
+    pub fn archive_legacy(&self, stamp: i64) -> Result<Vec<String>, String> {
+        let suffix = format!(".legacy-{stamp}.bak");
+        match self {
+            Self::ICloud { path } => {
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| "iCloud 同步路径无效".to_string())?;
+                let entries = read_entries(path);
+                let mut backups = Vec::new();
+                for entry in entries {
+                    let backup_name = format!("{}{}", entry.name.replace(' ', "-"), suffix);
+                    let backup_path = parent.join(&backup_name);
+                    icloud_write(&backup_path, &entry.bytes, None)?;
+                    let original = parent.join(&entry.name);
+                    std::fs::remove_file(&original).map_err(|error| {
+                        format!(
+                            "旧同步文件 {} 已备份，但删除原文件失败：{error}",
+                            entry.name
+                        )
+                    })?;
+                    backups.push(backup_name);
+                }
+                Ok(backups)
+            }
+            Self::Folder { dir } => {
+                let main = dir.join(SYNC_FILE);
+                let entries = read_entries(&main);
+                let mut backups = Vec::new();
+                for entry in entries {
+                    let backup_name = format!("{}{}", entry.name.replace(' ', "-"), suffix);
+                    let backup_path = dir.join(&backup_name);
+                    std::fs::write(&backup_path, &entry.bytes)
+                        .map_err(|error| format!("备份旧同步文件失败：{error}"))?;
+                    std::fs::remove_file(dir.join(&entry.name)).map_err(|error| {
+                        format!(
+                            "旧同步文件 {} 已备份，但删除原文件失败：{error}",
+                            entry.name
+                        )
+                    })?;
+                    backups.push(backup_name);
+                }
+                Ok(backups)
+            }
+            Self::WebDav {
+                url,
+                username,
+                password,
+            } => {
+                let Some((bytes, _)) = webdav_read(url, username, password)? else {
+                    return Ok(Vec::new());
+                };
+                let backup_name = format!("{SYNC_FILE}{suffix}");
+                webdav_put(url, username, password, &backup_name, &bytes, None, true)?;
+                webdav_delete(url, username, password, SYNC_FILE)?;
+                Ok(vec![backup_name])
+            }
+        }
+    }
+
     pub fn test(&self) -> Result<String, String> {
         match self {
             Self::ICloud { path } => {
@@ -550,6 +611,27 @@ mod tests {
         assert!(remote.write(b"stale", etag.as_deref()).unwrap_err() == ERR_CONFLICT);
         assert_eq!(remote.read().unwrap().unwrap().0, b"world");
         assert!(remote.write(b"next", Some(&newer)).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archives_legacy_sync_files_without_losing_bytes() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("et-sync-archive-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(SYNC_FILE), b"legacy-main").unwrap();
+        std::fs::write(dir.join("auth.sync 2"), b"legacy-copy").unwrap();
+        let remote = RemoteKind::Folder { dir: dir.clone() };
+        let backups = remote.archive_legacy(12345).unwrap();
+        assert_eq!(backups.len(), 2);
+        assert!(remote.read().unwrap().is_none());
+        let main_backup = dir.join("auth.sync.legacy-12345.bak");
+        let copy_backup = dir.join("auth.sync-2.legacy-12345.bak");
+        assert_eq!(std::fs::read(main_backup).unwrap(), b"legacy-main");
+        assert_eq!(std::fs::read(copy_backup).unwrap(), b"legacy-copy");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -337,6 +337,7 @@ pub fn run() {
             sync::sync_test,
             sync::sync_update_webdav_password,
             sync::sync_preview,
+            sync::sync_reset_legacy,
             sync::sync_disable,
             sync::sync_unlock,
             sync::sync_restore,

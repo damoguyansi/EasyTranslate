@@ -24,11 +24,18 @@ pub struct TotpAccount {
     pub algorithm: String,
     pub digits: u8,
     pub period: u32,
+    #[serde(alias = "created_at")]
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
     /// 同步用最后修改时间（毫秒），不参与 UI 展示。
-    #[serde(rename = "_ts", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "_ts",
+        alias = "updated_at",
+        alias = "updatedAt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub updated_at: Option<i64>,
 }
 
@@ -532,6 +539,28 @@ mod tests {
             normalize_secret("jbsw y3dp ehpk 3pxp=="),
             "JBSWY3DPEHPK3PXP"
         );
+    }
+
+    #[test]
+    fn accepts_snake_case_timestamps_from_older_imports() {
+        let legacy_shape = serde_json::json!({
+            "id": "GitHub::SECRET",
+            "issuer": "GitHub",
+            "account": "me@example.com",
+            "secret": "JBSWY3DPEHPK3PXP",
+            "algorithm": "SHA1",
+            "digits": 6,
+            "period": 30,
+            "created_at": 1700000000000_i64,
+            "updated_at": 1700000000001_i64
+        });
+        let account: TotpAccount = serde_json::from_value(legacy_shape).unwrap();
+        assert_eq!(account.created_at, 1_700_000_000_000);
+        assert_eq!(account.updated_at, Some(1_700_000_000_001));
+        let saved = serde_json::to_value(&account).unwrap();
+        assert_eq!(saved["createdAt"], 1_700_000_000_000_i64);
+        assert_eq!(saved["_ts"], 1_700_000_000_001_i64);
+        assert!(saved.get("created_at").is_none());
     }
 
     #[test]

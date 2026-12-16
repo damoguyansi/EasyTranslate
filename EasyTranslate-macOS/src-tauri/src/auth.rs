@@ -94,7 +94,7 @@ impl Vault {
         Ok((accounts, migrated))
     }
 
-    fn load_legacy(&self, raw: &Value) -> Result<Vec<TotpAccount>, String> {
+    pub(crate) fn load_legacy(&self, raw: &Value) -> Result<Vec<TotpAccount>, String> {
         let data = raw.get("data").and_then(Value::as_str).unwrap_or_default();
         let bytes = B64
             .decode(data.trim())
